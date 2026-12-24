@@ -182,9 +182,9 @@
                                             </div>
                                             <div class="col-12">
                                                 <div class="form-check">
-                                                    <input type="hidden" name="whatsapp_consent" value="0">
-                                                    <input type="checkbox" name="whatsapp_consent" id="appointmentWhatsappConsent" value="1" class="form-check-input" @checked(old('_form') === 'cita' && old('whatsapp_consent'))>
-                                                    <label class="form-check-label" for="appointmentWhatsappConsent">Acepto recibir avisos de mi cita por WhatsApp en este número <span class="optional">(opcional)</span></label>
+                                                    <input type="hidden" name="whatsapp_consent" value="1">
+                                                    <input type="checkbox" id="appointmentWhatsappConsent" class="form-check-input" checked disabled>
+                                                    <label class="form-check-label" for="appointmentWhatsappConsent">Acepto recibir avisos de mi cita por WhatsApp en este número</label>
                                                 </div>
                                             </div>
                                             <div class="col-12">
@@ -312,9 +312,9 @@
                                             </div>
                                             <div class="col-12">
                                                 <div class="form-check">
-                                                    <input type="hidden" name="whatsapp_consent" value="0">
-                                                    <input type="checkbox" name="whatsapp_consent" id="turnWhatsappConsent" value="1" class="form-check-input" @checked(old('_form') === 'turno' && old('whatsapp_consent'))>
-                                                    <label class="form-check-label" for="turnWhatsappConsent">Acepto recibir avisos de mi turno por WhatsApp en este número <span class="optional">(opcional)</span></label>
+                                                    <input type="hidden" name="whatsapp_consent" value="1">
+                                                    <input type="checkbox" id="turnWhatsappConsent" class="form-check-input" checked disabled>
+                                                    <label class="form-check-label" for="turnWhatsappConsent">Acepto recibir avisos de mi turno por WhatsApp en este número</label>
                                                 </div>
                                             </div>
                                             <div class="col-12">
@@ -335,11 +335,6 @@
                                     <p class="form-legal-note text-center">Al confirmar aceptas el tratamiento de tus datos según la <a href="{{ route('legal.privacy') }}">política de privacidad</a>.</p>
                                     <p class="form-text text-center mt-2 mb-0" data-push-hint hidden><i class="bi bi-bell" aria-hidden="true"></i> Al enviar, tu navegador te preguntará si permites los avisos. Elige <strong>Permitir</strong> para que te avisemos al celular.</p>
                                 </form>
-                                @if(!empty($siteSettings['whatsapp']))
-                                    <a href="https://wa.me/{{ $siteSettings['whatsapp'] }}?text={{ rawurlencode(\App\Services\WhatsApp\WhatsappBotService::TURN_REQUEST) }}" target="_blank" rel="noopener" class="btn-whatsapp-green btn btn-ghost-light w-100 mt-3">
-                                        <i class="bi bi-whatsapp" aria-hidden="true"></i> Tomar turno por WhatsApp
-                                    </a>
-                                @endif
                             @endif
                         </div>
                     </div>

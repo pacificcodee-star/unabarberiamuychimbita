@@ -790,7 +790,7 @@ class BotCitaTurnoTest extends TestCase
             'notifiable_id' => $turn->id, 'type' => 'turn_called', 'channel' => 'whatsapp', 'status' => ClientNotification::SENT,
         ]);
         Http::assertSent(fn ($request) => $request['number'] === '573001234567'
-            && str_contains((string) $request['text'], '¡Llegó tu turno!'));
+            && str_contains((string) $request['text'], '¡Llegó tu turno #002!'));
     }
 
     public function test_el_bot_puede_consultar_en_el_mismo_numero_un_turno_hecho_en_la_web(): void
@@ -811,21 +811,22 @@ class BotCitaTurnoTest extends TestCase
         $this->assertDatabaseCount('turns', 1);
     }
 
-    public function test_la_web_abre_whatsapp_con_los_comandos_para_turno_y_asesor(): void
+    public function test_la_web_conserva_el_asesor_por_whatsapp_sin_boton_de_turno_por_whatsapp(): void
     {
         SiteSetting::create(['data' => ['whatsapp' => '573006789012']]);
         $url = 'https://wa.me/573006789012?text=';
         $advisor = $url.rawurlencode(WhatsappBotService::ADVISOR_REQUEST);
 
         $this->get(route('public.booking', ['tipo' => 'turno']))->assertOk()
-            ->assertSee($url.rawurlencode(WhatsappBotService::TURN_REQUEST))
+            ->assertDontSee($url.rawurlencode(WhatsappBotService::TURN_REQUEST))
+            ->assertDontSee('Tomar turno por WhatsApp')
             ->assertSee($advisor);
         $this->get(route('public.contact'))->assertOk()->assertSee($advisor);
     }
 
     public function test_turno_con_barbero_libre_recibe_confirmacion_antes_del_llamado(): void
     {
-        // Barbero libre: al tomar el turno la fila lo llama de inmediato ("¡Llegó tu turno!").
+        // Barbero libre: al tomar el turno la fila lo llama de inmediato ("¡Llegó tu turno #001!").
         $this->escribir('hola');
         $this->escribir('2');
         $this->escribir('Ana Gomez');
@@ -838,7 +839,7 @@ class BotCitaTurnoTest extends TestCase
         $messages = Http::recorded()->slice($before)->map(fn ($pair) => (string) $pair[0]['text'])->values();
         $this->assertStringContainsString('👤 Cliente: *Ana Gomez*', $messages[0]);
         $this->assertStringNotContainsString('http', $messages[0]);
-        $this->assertStringContainsString('¡Llegó tu turno!', $messages[1]);
+        $this->assertStringContainsString('¡Llegó tu turno #001!', $messages[1]);
     }
 
     public function test_turno_no_se_guarda_si_el_horario_vence_antes_de_confirmar(): void

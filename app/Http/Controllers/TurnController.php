@@ -67,9 +67,11 @@ class TurnController extends Controller
             'barber_id' => [$user->isAdmin() ? 'required' : 'nullable', 'exists:users,id'],
             'service_id' => ['nullable', 'exists:services,id'],
             'client_name' => ['required', 'string', 'max:120'],
-            'client_phone' => ['nullable', 'string', 'max:30'],
+            'client_phone' => ['nullable', 'string', 'max:30', 'regex:/^\+?(?:[\s\-().]*\d){7,15}[\s\-().]*$/'],
             'turn_date' => ['nullable', 'date'],
             'notes' => ['nullable', 'string', 'max:500'],
+        ], [
+            'client_phone.regex' => 'Escribe un número de teléfono válido (solo números, por ejemplo 300 123 4567).',
         ]);
 
         $barberId = $user->isAdmin() ? (int) $data['barber_id'] : $user->id;

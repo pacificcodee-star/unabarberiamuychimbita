@@ -157,6 +157,9 @@ class PublicBookingController extends Controller
             throw ValidationException::withMessages(['appointment_time' => 'Ese horario no está disponible. Elige otra hora.']);
         }
 
+        // La casilla de avisos por WhatsApp queda siempre marcada y bloqueada en el formulario.
+        $whatsappConsent = true;
+
         // Se vuelve a comprobar el horario en el servidor, con bloqueo, al momento de guardar.
         // El precio se congela con el servicio para que el historial no cambie si luego se edita.
         $appointment = Appointment::reserveSlot([
@@ -166,7 +169,7 @@ class PublicBookingController extends Controller
             'client_name' => $data['client_name'],
             'client_phone' => $data['client_phone'],
             'client_email' => $data['client_email'] ?? null,
-            'whatsapp_consent' => (bool) ($data['whatsapp_consent'] ?? false),
+            'whatsapp_consent' => $whatsappConsent,
             'payment_method' => $data['payment_method'],
             'appointment_date' => $data['appointment_date'],
             'appointment_time' => $data['appointment_time'],
@@ -176,7 +179,7 @@ class PublicBookingController extends Controller
 
         $appointment->load(['service', 'barber']);
         ClientServiceAccess::remember($request, $appointment);
-        $this->recordConsents($appointment, (bool) ($data['whatsapp_consent'] ?? false));
+        $this->recordConsents($appointment, $whatsappConsent);
         $this->sendPaymentInfoIfVirtual($whatsApp, $settings, $data['client_phone'], $data['client_name'], $data['payment_method'], 'cita');
 
         // Confirmación inmediata + recordatorios (1 hora antes, 15 minutos antes y a la hora de la cita).
@@ -267,9 +270,12 @@ class PublicBookingController extends Controller
             ]);
         }
 
+        // La casilla de avisos por WhatsApp queda siempre marcada y bloqueada en el formulario.
+        $data['whatsapp_consent'] = true;
+
         $turn = $turnService->createFor($barber, $data);
         ClientServiceAccess::remember($request, $turn);
-        $this->recordConsents($turn, (bool) ($data['whatsapp_consent'] ?? false));
+        $this->recordConsents($turn, true);
         $turn->load('service');
         $this->sendPaymentInfoIfVirtual($whatsApp, $settings, $data['client_phone'], $data['client_name'], $data['payment_method'], 'turno');
 

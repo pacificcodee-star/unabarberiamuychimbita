@@ -284,7 +284,7 @@ class TurnQueueService
      * programa/actualiza sus dos avisos de llegada (hora estimada de llegada y recordatorio 15 min antes).
      * Se recalcula en cada pasada, así que si la fila se mueve los avisos pendientes se actualizan.
      */
-    public function remindUpcoming(?int $windowMinutes = null): int
+    public function remindUpcoming(?int $windowMinutes = null, ?int $barberId = null): int
     {
         $windowMinutes = $windowMinutes ?? (int) config('notificaciones.turn_reminder_minutes', 15);
         $now = now();
@@ -293,6 +293,7 @@ class TurnQueueService
         $barberIds = Turn::query()
             ->where('status', 'esperando')
             ->whereDate('turn_date', $now->toDateString())
+            ->when($barberId, fn ($query) => $query->where('barber_id', $barberId))
             ->distinct()
             ->pluck('barber_id');
 
@@ -310,6 +311,8 @@ class TurnQueueService
                 $minutes = (int) floor($now->diffInMinutes($estimate['start_at'], false));
 
                 if ($minutes < 1 || $minutes > $windowMinutes) {
+                    // La fila se movió fuera de la ventana: el aviso pendiente con la hora vieja ya no aplica.
+                    $this->notifier->cancelPending($turn, ['turn_reminder']);
                     continue;
                 }
 
@@ -352,6 +355,10 @@ class TurnQueueService
                     $this->notifier->turnNext($turn, $estimates[$turn->id]['start_at'] ?? null);
                 }
             }
+
+            // Si la fila se movió (finalizó antes un servicio, se canceló un turno, etc.), las horas
+            // estimadas y los avisos pendientes de los que siguen en espera se recalculan de inmediato.
+            $this->remindUpcoming(null, $barberId);
         }
 
         $this->notifier->flush();

@@ -346,7 +346,7 @@ class ArrivalNotificationsTest extends TestCase
             'payment_method' => 'efectivo',
         ])->assertRedirect(route('my-services.index'));
         $web = Turn::where('client_name', 'Cliente Web')->firstOrFail();
-        $this->assertFalse($web->whatsapp_consent);
+        $this->assertTrue($web->whatsapp_consent);
 
         $n = 0;
         $escribir = function (string $text) use (&$n): void {

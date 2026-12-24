@@ -49,4 +49,7 @@ return [
 
     // Reintentos máximos cuando el envío falla por un error temporal.
     'max_attempts' => 3,
+
+    // Reintentos de los avisos operativos del turno por WhatsApp (llamado, próximo, recordatorio y llegada).
+    'operational_max_attempts' => 10,
 ];

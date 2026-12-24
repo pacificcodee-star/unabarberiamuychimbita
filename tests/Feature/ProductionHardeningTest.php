@@ -200,23 +200,43 @@ class ProductionHardeningTest extends TestCase
         $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $record->evidence_hash);
     }
 
-    public function test_whatsapp_consent_is_not_recorded_when_the_box_is_unchecked(): void
+    public function test_public_bookings_always_record_whatsapp_consent_even_if_payload_sends_zero(): void
     {
-        $barber = $this->barber();
-        $this->post(route('public.booking.appointment'), [
-            'barber_id' => $barber->id, 'service_id' => $this->service()->id, 'client_name' => 'Ana', 'client_phone' => '300 123 4567', 'payment_method' => 'efectivo',
-            'appointment_date' => '2026-11-19', 'appointment_time' => '10:30', 'whatsapp_consent' => '0',
-        ]);
+        $appointmentBarber = $this->barber('citas');
+        $turnBarber = $this->barber('llegada');
+        $service = $this->service();
 
-        $this->assertSame(0, ConsentRecord::where('purpose', 'avisos_whatsapp')->count());
-        $this->assertSame(1, ConsentRecord::where('purpose', 'tratamiento_reserva')->count());
+        $this->post(route('public.booking.appointment'), [
+            'barber_id' => $appointmentBarber->id, 'service_id' => $service->id, 'client_name' => 'Ana', 'client_phone' => '300 123 4567', 'payment_method' => 'efectivo',
+            'appointment_date' => '2026-11-19', 'appointment_time' => '10:30', 'whatsapp_consent' => '0',
+        ])->assertRedirect(route('my-services.index'));
+
+        $appointment = Appointment::firstOrFail();
+        $this->assertTrue($appointment->whatsapp_consent);
+        $this->assertTrue(ConsentRecord::where('subject_type', $appointment->getMorphClass())
+            ->where('subject_id', $appointment->id)->where('purpose', 'avisos_whatsapp')->exists());
+
+        $this->post(route('public.booking.turn'), [
+            'barber_id' => $turnBarber->id, 'service_id' => $service->id, 'client_name' => 'Luis', 'client_phone' => '300 765 4321', 'payment_method' => 'efectivo',
+            'whatsapp_consent' => '0',
+        ])->assertRedirect(route('my-services.index'));
+
+        $turn = Turn::firstOrFail();
+        $this->assertTrue($turn->whatsapp_consent);
+        $this->assertTrue(ConsentRecord::where('subject_type', $turn->getMorphClass())
+            ->where('subject_id', $turn->id)->where('purpose', 'avisos_whatsapp')->exists());
     }
 
-    public function test_whatsapp_consent_checkbox_is_never_prechecked(): void
+    public function test_whatsapp_consent_checkboxes_are_always_checked_and_locked(): void
     {
-        $this->barber();
+        $this->barber('citas');
+        $this->barber('llegada');
+        $this->service();
         $html = $this->get(route('public.booking'))->getContent();
-        $this->assertDoesNotMatchRegularExpression('/name="whatsapp_consent"[^>]*value="1"[^>]*checked/', $html);
+        $this->assertSame(2, substr_count($html, 'name="whatsapp_consent" value="1"'));
+        foreach (['appointmentWhatsappConsent', 'turnWhatsappConsent'] as $id) {
+            $this->assertMatchesRegularExpression('/<input type="checkbox" id="'.$id.'"[^>]*\bchecked\b[^>]*\bdisabled\b/', $html);
+        }
     }
 
     public function test_writing_baja_revokes_whatsapp_notices(): void

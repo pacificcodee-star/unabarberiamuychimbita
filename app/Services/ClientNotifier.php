@@ -13,7 +13,9 @@ use App\Support\TurnMessages;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -70,6 +72,19 @@ class ClientNotifier
     public function turnNext(Turn $turn, ?Carbon $estimatedArrival = null): void
     {
         $when = $estimatedArrival ? ' Hora aproximada: '.$this->time($estimatedArrival) : '';
+        $stamp = $estimatedArrival ? $estimatedArrival->format('YmdHi') : '';
+
+        // Si la hora estimada cambia, el aviso anterior pendiente se anula para no enviar una hora vieja.
+        if ($stamp !== '') {
+            $prefix = $turn->notificationKey().':turn_next:';
+            ClientNotification::query()
+                ->where('notifiable_type', $turn->getMorphClass())
+                ->where('notifiable_id', $turn->getKey())
+                ->where('type', 'turn_next')
+                ->where('status', ClientNotification::PENDING)
+                ->where('dedupe_key', 'not like', $prefix.$stamp.'%')
+                ->update(['status' => ClientNotification::CANCELLED, 'updated_at' => now()]);
+        }
 
         $this->queue(
             $turn,
@@ -77,6 +92,7 @@ class ClientNotifier
             '¡Prepárate! Eres el siguiente',
             '¡Prepárate! Tu turno '.$this->number($turn).$this->withBarberAndService($turn).' está próximo. Eres el siguiente en ser atendido.'.$when,
             ttlMinutes: (int) config('notificaciones.ttl_minutes.turn_next', 30),
+            stamp: $stamp,
         );
     }
 
@@ -84,16 +100,20 @@ class ClientNotifier
     {
         $barber = $turn->barber?->name ?: 'El barbero';
         $grace = (int) config('notificaciones.turn_grace_minutes', 10);
-        $reason = $afterPreviousClient ? "{$barber} ha terminado con el cliente anterior." : "{$barber} ya está disponible.";
+        $reason = $afterPreviousClient ? "{$barber} ha terminado con el cliente anterior." : "{$barber} está disponible.";
+        $deadline = ($turn->called_at ? $turn->called_at->copy() : now())->addMinutes($grace);
+        $deadlineText = $grace > 0
+            ? " Tienes {$grace} minutos para llegar (hasta las ".$this->time($deadline).")."
+            : '';
 
-        // El turno ya fue llamado: los avisos de llegada pendientes ya no aplican (el llamado los reemplaza).
-        $this->cancelPending($turn, self::ARRIVAL_TYPES);
+        // El turno ya fue llamado: los avisos previos pendientes ya no aplican (el llamado los reemplaza).
+        $this->cancelPending($turn, array_merge(self::ARRIVAL_TYPES, ['turn_reminder', 'turn_next']));
 
         $this->queue(
             $turn,
             'turn_called',
             '¡Llegó tu turno '.$this->number($turn).'!',
-            "¡Llegó tu turno ".$this->number($turn)."! {$reason} Ya puedes acercarte para recibir tu servicio. Tienes {$grace} minutos para llegar.",
+            "¡Llegó tu turno ".$this->number($turn)."! {$reason} Ya puedes acercarte para recibir tu servicio.".$deadlineText,
             ttlMinutes: (int) config('notificaciones.ttl_minutes.turn_called', 15),
         );
     }
@@ -854,9 +874,12 @@ class ClientNotifier
 
         // Solo la Cloud API de Meta usa plantillas; con Evolution se manda el texto libre.
         $template = $this->whatsApp->usesTemplates() ? config('services.whatsapp.templates.'.$notification->type) : null;
-        $ok = $template
-            ? $this->whatsApp->sendTemplate($subject->client_phone, $template, [$subject->client_name, $notification->body])
-            : $this->whatsApp->sendText($subject->client_phone, $notification->body);
+        if ($template) {
+            $ok = $this->whatsApp->sendTemplate($subject->client_phone, $template, [$subject->client_name, $notification->body]);
+        } else {
+            $this->paceWhatsApp((string) $subject->client_phone);
+            $ok = $this->whatsApp->sendText($subject->client_phone, $notification->body);
+        }
 
         if ($ok) {
             $notification->update(['status' => ClientNotification::SENT, 'sent_at' => now()]);
@@ -879,12 +902,44 @@ class ClientNotifier
         return false;
     }
 
+    /**
+     * Deja el mismo espacio mínimo que la bandeja entre mensajes seguidos al mismo número.
+     * Así el llamado no sale pegado a la confirmación y WhatsApp no lo deja esperando/perdido.
+     */
+    private function paceWhatsApp(string $phone): void
+    {
+        $gap = (int) config('services.evolution.send_gap_ms', 1200);
+        $destination = $this->whatsApp->normalizePhone($phone);
+
+        if ($gap <= 0 || $destination === '') {
+            return;
+        }
+
+        $key = 'whatsapp:pace:'.hash('sha256', $destination);
+        $last = (int) Cache::get($key, 0);
+        $now = (int) (microtime(true) * 1000);
+
+        if ($last > 0 && ($wait = $gap - ($now - $last)) > 0) {
+            Sleep::usleep(min($wait, $gap) * 1000);
+        }
+
+        Cache::put($key, (int) (microtime(true) * 1000), now()->addMinutes(5));
+    }
+
     private function registerFailure(ClientNotification $notification, ?string $error): void
     {
         $attempts = $notification->attempts + 1;
+        $maxAttempts = (int) config('notificaciones.max_attempts', 3);
+        if ($notification->channel === 'whatsapp'
+            && $notification->notifiable_type === (new Turn)->getMorphClass()
+            && in_array($notification->type, self::OPERATIONAL_TURN_TYPES, true)) {
+            // Los avisos operativos del turno siguen reintentando mientras estén vigentes:
+            // una caída breve de Evolution no puede dejar al cliente sin su llamado.
+            $maxAttempts = max($maxAttempts, (int) config('notificaciones.operational_max_attempts', 10));
+        }
         $notification->update([
             'attempts' => $attempts,
-            'status' => $attempts >= (int) config('notificaciones.max_attempts', 3) ? ClientNotification::FAILED : ClientNotification::PENDING,
+            'status' => $attempts >= $maxAttempts ? ClientNotification::FAILED : ClientNotification::PENDING,
             'last_error' => Str::limit((string) $error, 500),
         ]);
         Log::warning('Aviso a cliente no entregado', ['id' => $notification->id, 'canal' => $notification->channel, 'intento' => $attempts, 'error' => $error]);
