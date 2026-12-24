@@ -7,6 +7,10 @@
 return [
     'enabled' => (bool) env('SURVEYS_ENABLED', true),
 
+    // Las invitaciones automáticas al cliente permanecen apagadas. El panel conserva el historial
+    // y las respuestas existentes; para volver a enviar encuestas hay que activar esta opción.
+    'send_invitations' => (bool) env('SURVEY_SEND_INVITATIONS', false),
+
     // Minutos después de marcar el servicio como atendido en que sale la invitación. Da un margen corto
     // para corregir si el cliente no llegó (la invitación se cancela si deja de estar atendido).
     'send_delay_minutes' => (int) env('SURVEY_SEND_DELAY_MINUTES', 2),
