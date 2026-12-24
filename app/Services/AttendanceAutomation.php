@@ -113,6 +113,12 @@ class AttendanceAutomation
 
     private function cancelTurn(Turn $turn): bool
     {
+        // Los recordatorios operativos de un turno sin autorización de avisos son informativos:
+        // la falta de respuesta no cancela automáticamente el turno.
+        if (! $turn->whatsapp_consent) {
+            return false;
+        }
+
         if (! in_array($turn->status, ['esperando', 'llamado'], true)
             || AttendanceConfirmation::confirmed($turn)
             || $turn->attendance_status !== null

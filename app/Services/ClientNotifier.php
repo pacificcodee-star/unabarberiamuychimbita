@@ -39,6 +39,12 @@ class ClientNotifier
     public const ARRIVAL_REMINDER = 'turn_arrival_reminder';
     public const ARRIVAL_TYPES = [self::ARRIVAL_NOTICE, self::ARRIVAL_REMINDER];
 
+    /**
+     * Avisos operativos del turno en curso: se envían al teléfono válido aunque no se haya
+     * marcado la casilla de avisos (turnos creados en el panel o en la web sin autorización).
+     */
+    public const OPERATIONAL_TURN_TYPES = ['turn_called', 'turn_next', 'turn_reminder', ...self::ARRIVAL_TYPES];
+
     /** @var int[] ids guardados en esta petición, pendientes de enviar con flush() */
     private array $queued = [];
 
@@ -573,7 +579,11 @@ class ClientNotifier
     {
         $at = $at ?: now();
         $channels = ['push'];
-        if ($subject->whatsapp_consent && filled($subject->client_phone)) {
+        $operational = $subject instanceof Turn && in_array($type, self::OPERATIONAL_TURN_TYPES, true);
+        $canWhatsApp = $operational
+            ? $this->validPhone($subject->client_phone) !== ''
+            : ($subject->whatsapp_consent && filled($subject->client_phone));
+        if ($canWhatsApp) {
             $channels[] = 'whatsapp';
         }
         if ($only !== null) {
@@ -816,12 +826,16 @@ class ClientNotifier
     private function deliverWhatsApp(ClientNotification $notification, Model $subject): bool
     {
         $isArrival = $subject instanceof Turn && in_array($notification->type, self::ARRIVAL_TYPES, true);
+        $isOperational = $subject instanceof Turn && in_array($notification->type, self::OPERATIONAL_TURN_TYPES, true);
 
-        if ($isArrival) {
-            // Los avisos de llegada son operativos del turno en curso: se envían al teléfono registrado
-            // siempre que sea válido, aunque la casilla de avisos no se haya marcado al reservar.
+        if ($isOperational) {
+            // Los avisos operativos del turno (llamado, próximo, recordatorio y llegada) se envían
+            // al teléfono registrado siempre que sea válido, aunque la casilla de avisos no se haya marcado.
             if ($this->validPhone($subject->client_phone) === '') {
-                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'Aviso de llegada omitido: el turno no tiene un teléfono válido.']);
+                $reason = $isArrival
+                    ? 'Aviso de llegada omitido: el turno no tiene un teléfono válido.'
+                    : 'Aviso del turno omitido: el turno no tiene un teléfono válido.';
+                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => $reason]);
 
                 return false;
             }
