@@ -25,6 +25,12 @@ return [
     // Minutos antes del inicio estimado del turno en que se avisa al cliente.
     'turn_reminder_minutes' => (int) env('TURN_REMINDER_MINUTES', 15),
 
+    // Avisos de llegada del turno: el primero sale 'turn_arrival_notice_minutes' antes de la hora
+    // estimada de llegada y el recordatorio siempre 'turn_arrival_reminder_minutes' antes de esa hora.
+    'turn_arrival_notice_minutes' => (int) env('TURN_ARRIVAL_NOTICE_MINUTES', 30),
+    'turn_arrival_reminder_minutes' => (int) env('TURN_ARRIVAL_REMINDER_MINUTES', 15),
+    'turn_arrival_ttl_minutes' => (int) env('TURN_ARRIVAL_TTL_MINUTES', 30),
+
     // Minutos que tiene el cliente para confirmar después del recordatorio por WhatsApp.
     // Si no confirma, la cita o el turno se cancela y se le avisa. Además, una cita agendada
     // faltando menos de este tiempo queda confirmada sola.

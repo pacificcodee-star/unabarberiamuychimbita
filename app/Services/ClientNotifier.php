@@ -32,6 +32,11 @@ class ClientNotifier
     /** Avisos por WhatsApp que piden una respuesta del cliente (confirmar, cancelar…). */
     public const ANSWERABLE_TYPES = ['appt_booked', 'appt_pending', 'appt_reactivated', 'appt_rescheduled', 'turn_reminder', ...self::REMINDER_TYPES];
 
+    /** Avisos de llegada del turno: hora estimada de llegada y recordatorio 15 minutos antes. */
+    public const ARRIVAL_NOTICE = 'turn_arrival';
+    public const ARRIVAL_REMINDER = 'turn_arrival_reminder';
+    public const ARRIVAL_TYPES = [self::ARRIVAL_NOTICE, self::ARRIVAL_REMINDER];
+
     /** @var int[] ids guardados en esta petición, pendientes de enviar con flush() */
     private array $queued = [];
 
@@ -72,6 +77,9 @@ class ClientNotifier
         $barber = $turn->barber?->name ?: 'El barbero';
         $grace = (int) config('notificaciones.turn_grace_minutes', 10);
         $reason = $afterPreviousClient ? "{$barber} ha terminado con el cliente anterior." : "{$barber} ya está disponible.";
+
+        // El turno ya fue llamado: los avisos de llegada pendientes ya no aplican (el llamado los reemplaza).
+        $this->cancelPending($turn, self::ARRIVAL_TYPES);
 
         $this->queue(
             $turn,
@@ -126,9 +134,176 @@ class ClientNotifier
         );
     }
 
+    /**
+     * Programa (o actualiza) los dos avisos automáticos de llegada del turno:
+     *  1. turn_arrival: hora estimada de llegada, cuando el cliente debe empezar a acercarse.
+     *  2. turn_arrival_reminder: exactamente N minutos (15 por defecto) antes de esa hora de llegada.
+     *
+     * Se llama en cada pasada del programador con la hora de llegada recalculada por TurnQueueService:
+     * si la fila se mueve, los avisos pendientes se reprograman; lo ya enviado no se repite.
+     */
+    public function scheduleTurnArrival(Turn $turn, Carbon $arrivalAt): void
+    {
+        $now = now()->copy();
+        $reminderMinutes = max(1, (int) config('notificaciones.turn_arrival_reminder_minutes', 15));
+        $leadMinutes = max($reminderMinutes + 1, (int) config('notificaciones.turn_arrival_notice_minutes', 30));
+        $expiresAt = $arrivalAt->copy()->addMinutes(max(1, (int) config('notificaciones.turn_arrival_ttl_minutes', 30)));
+
+        $name = $this->firstName($turn->client_name);
+        $greeting = $name !== '' ? ', '.$name : '';
+        $brand = $this->brand();
+
+        $noticeBody = 'Hola'.$greeting.'. ¡Tenemos buenas noticias! Tu turno en '.$brand.' se está acercando.'."\n\n"
+            .'Tu hora estimada de llegada es a las '.$this->time($arrivalAt)."\n\n"
+            .'Te recomendamos acercarte a la barbería para que podamos atenderte oportunamente.'."\n\n"
+            .'¡Te esperamos!';
+        $reminderBody = '¡Hola'.$greeting.'! Te recordamos que faltan '.$reminderMinutes.' minutos para tu hora recomendada de llegada a '.$brand.'.'."\n\n"
+            .'Tu turno está próximo. Puedes comenzar a acercarte para que estés listo cuando llegue el momento de atenderte.'."\n\n"
+            .'¡Te esperamos!';
+
+        if ($this->validPhone($turn->client_phone) === '') {
+            $this->recordSkippedArrival($turn, $now, $noticeBody, $reminderBody);
+
+            return;
+        }
+
+        $reminderAt = $arrivalAt->copy()->subMinutes($reminderMinutes);
+        $this->upsertArrival($turn, self::ARRIVAL_NOTICE, 'Tu turno se acerca', $noticeBody, $arrivalAt->copy()->subMinutes($leadMinutes), $expiresAt, $now);
+
+        // Si el primer aviso salió después de la hora del recordatorio, el recordatorio ya no se manda.
+        $notice = $this->arrivalRow($turn, self::ARRIVAL_NOTICE);
+        if ($notice && $notice->status === ClientNotification::SENT && $notice->sent_at && $notice->sent_at->gt($reminderAt)) {
+            $reminder = $this->arrivalRow($turn, self::ARRIVAL_REMINDER);
+            if ($reminder && in_array($reminder->status, [ClientNotification::PENDING, ClientNotification::SENDING], true)) {
+                $reminder->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'El primer aviso salió cuando ya había pasado la hora del recordatorio.']);
+            }
+
+            return;
+        }
+
+        $this->upsertArrival($turn, self::ARRIVAL_REMINDER, 'Faltan '.$reminderMinutes.' minutos para tu turno', $reminderBody, $reminderAt, $expiresAt, $now, skipIfPast: true);
+    }
+
+    private function upsertArrival(Turn $turn, string $type, string $title, string $body, Carbon $at, Carbon $expiresAt, Carbon $now, bool $skipIfPast = false): void
+    {
+        $key = $turn->notificationKey().':'.$type.':whatsapp';
+        $existing = ClientNotification::where('dedupe_key', $key)->first();
+
+        // Ya enviado, en envío o agotó sus reintentos: no se vuelve a programar ni se modifica.
+        if ($existing && in_array($existing->status, [ClientNotification::SENDING, ClientNotification::SENT, ClientNotification::FAILED], true)) {
+            return;
+        }
+
+        // La hora del aviso ya pasó antes de existir (p. ej. turno creado dentro de los últimos 15 min).
+        if ($skipIfPast && $at->lt($now) && (! $existing || $existing->status !== ClientNotification::PENDING)) {
+            return;
+        }
+
+        $title = Str::limit($title, 140, '');
+        $url = $this->trackUrl($turn);
+
+        if ($existing) {
+            $existing->title = $title;
+            $existing->body = $body;
+            $existing->url = $url;
+            $existing->scheduled_for = $at;
+            $existing->expires_at = $expiresAt;
+            if ($existing->status === ClientNotification::CANCELLED) {
+                $existing->status = ClientNotification::PENDING;
+                $existing->attempts = 0;
+                $existing->last_error = null;
+                $existing->sent_at = null;
+            }
+            if ($existing->isDirty()) {
+                $existing->save();
+            }
+
+            return;
+        }
+
+        try {
+            ClientNotification::create([
+                'notifiable_type' => $turn->getMorphClass(),
+                'notifiable_id' => $turn->getKey(),
+                'type' => $type,
+                'channel' => 'whatsapp',
+                'title' => $title,
+                'body' => $body,
+                'url' => $url,
+                'dedupe_key' => $key,
+                'scheduled_for' => $at,
+                'expires_at' => $expiresAt,
+                'status' => ClientNotification::PENDING,
+                'attempts' => 0,
+                'last_error' => null,
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            // Otro proceso programó el mismo aviso al mismo tiempo: no se duplica.
+        }
+    }
+
+    /** Teléfono en dígitos con indicativo listo para WhatsApp, o '' si no es un número válido. */
+    private function validPhone(?string $phone): string
+    {
+        $normalized = $this->whatsApp->normalizePhone((string) $phone);
+
+        return preg_match('/\A[1-9][0-9]{7,14}\z/D', $normalized) === 1 ? $normalized : '';
+    }
+
+    private function arrivalRow(Turn $turn, string $type): ?ClientNotification
+    {
+        return ClientNotification::where('dedupe_key', $turn->notificationKey().':'.$type.':whatsapp')->first();
+    }
+
+    /** Sin teléfono válido no hay envío: deja el motivo registrado (una sola vez) y omite los avisos. */
+    private function recordSkippedArrival(Turn $turn, Carbon $now, string $noticeBody, string $reminderBody): void
+    {
+        $reason = 'Aviso de llegada omitido: el turno no tiene un teléfono válido.';
+        $rows = [
+            self::ARRIVAL_NOTICE => ['Tu turno se acerca', $noticeBody],
+            self::ARRIVAL_REMINDER => ['Recordatorio de llegada', $reminderBody],
+        ];
+
+        foreach ($rows as $type => [$title, $body]) {
+            $key = $turn->notificationKey().':'.$type.':whatsapp';
+            $existing = ClientNotification::where('dedupe_key', $key)->first();
+
+            if ($existing) {
+                if (in_array($existing->status, [ClientNotification::PENDING, ClientNotification::SENDING], true)) {
+                    $existing->update(['status' => ClientNotification::CANCELLED, 'last_error' => $reason]);
+                }
+                continue;
+            }
+
+            try {
+                ClientNotification::create([
+                    'notifiable_type' => $turn->getMorphClass(),
+                    'notifiable_id' => $turn->getKey(),
+                    'type' => $type,
+                    'channel' => 'whatsapp',
+                    'title' => $title,
+                    'body' => $body,
+                    'url' => $this->trackUrl($turn),
+                    'dedupe_key' => $key,
+                    'scheduled_for' => $now,
+                    'expires_at' => $now,
+                    'status' => ClientNotification::CANCELLED,
+                    'attempts' => 0,
+                    'last_error' => $reason,
+                ]);
+                Log::warning('Aviso de llegada omitido: el turno no tiene un teléfono válido', ['turno' => $turn->id, 'tipo' => $type]);
+            } catch (UniqueConstraintViolationException) {
+                // Ya quedó registrado por otro proceso.
+            }
+        }
+    }
+
     /** Mensaje de agradecimiento cuando el servicio (cita o turno) quedó como atendido. Se envía una sola vez. */
     public function serviceThanks(Appointment|Turn $subject): void
     {
+        if ($subject instanceof Turn) {
+            $this->cancelPending($subject, self::ARRIVAL_TYPES);
+        }
         $name = $this->firstName($subject->client_name);
         $url = rtrim((string) config('app.url'), '/').'/';
 
@@ -556,6 +731,23 @@ class ClientNotifier
             return false;
         }
 
+        if ($subject instanceof Turn && in_array($notification->type, self::ARRIVAL_TYPES, true)) {
+            if ($subject->status !== 'esperando') {
+                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'El turno ya no está en espera: aviso de llegada cancelado.']);
+
+                return false;
+            }
+
+            if ($notification->type === self::ARRIVAL_REMINDER) {
+                $notice = $this->arrivalRow($subject, self::ARRIVAL_NOTICE);
+                if ($notice && $notice->status === ClientNotification::SENT && $notice->sent_at && $notice->sent_at->gt($notification->scheduled_for)) {
+                    $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'El primer aviso salió cuando ya había pasado la hora del recordatorio.']);
+
+                    return false;
+                }
+            }
+        }
+
         if ($notification->expires_at && $notification->expires_at->isPast()) {
             $notification->update(['status' => ClientNotification::EXPIRED]);
 
@@ -621,7 +813,17 @@ class ClientNotifier
 
     private function deliverWhatsApp(ClientNotification $notification, Model $subject): bool
     {
-        if (! $subject->whatsapp_consent || blank($subject->client_phone)) {
+        $isArrival = $subject instanceof Turn && in_array($notification->type, self::ARRIVAL_TYPES, true);
+
+        if ($isArrival) {
+            // Los avisos de llegada son operativos del turno en curso: se envían al teléfono registrado
+            // siempre que sea válido, aunque la casilla de avisos no se haya marcado al reservar.
+            if ($this->validPhone($subject->client_phone) === '') {
+                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'Aviso de llegada omitido: el turno no tiene un teléfono válido.']);
+
+                return false;
+            }
+        } elseif (! $subject->whatsapp_consent || blank($subject->client_phone)) {
             $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'Sin autorización o sin teléfono.']);
 
             return false;

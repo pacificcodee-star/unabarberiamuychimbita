@@ -270,8 +270,9 @@ class TurnQueueService
     }
 
     /**
-     * Avisa a los clientes cuyo turno empieza dentro de la ventana (15 minutos por defecto).
-     * Se recalcula en cada pasada, así que si la fila se mueve el aviso se actualiza.
+     * Avisa a los clientes cuyo turno empieza dentro de la ventana (15 minutos por defecto) y, siempre,
+     * programa/actualiza sus dos avisos de llegada (hora estimada de llegada y recordatorio 15 min antes).
+     * Se recalcula en cada pasada, así que si la fila se mueve los avisos pendientes se actualizan.
      */
     public function remindUpcoming(?int $windowMinutes = null): int
     {
@@ -287,15 +288,18 @@ class TurnQueueService
 
         foreach ($barberIds as $barberId) {
             foreach ($this->estimates((int) $barberId) as $turnId => $estimate) {
-                $minutes = (int) floor($now->diffInMinutes($estimate['start_at'], false));
-
-                if ($minutes < 1 || $minutes > $windowMinutes) {
-                    continue;
-                }
-
                 $turn = Turn::with(['barber', 'service'])->find($turnId);
 
                 if (! $turn || $turn->status !== 'esperando') {
+                    continue;
+                }
+
+                // Hora estimada de llegada = inicio estimado (llamado + margen de llegada), la misma que usa la fila.
+                $this->notifier->scheduleTurnArrival($turn, $estimate['start_at']);
+
+                $minutes = (int) floor($now->diffInMinutes($estimate['start_at'], false));
+
+                if ($minutes < 1 || $minutes > $windowMinutes) {
                     continue;
                 }
 
