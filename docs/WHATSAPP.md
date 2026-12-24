@@ -142,12 +142,83 @@ Reglas del bot:
 
 ---
 
+## 3.1 Notas de voz
+
+El cliente puede enviar audios (notas de voz) y el bot los entiende:
+
+```
+Audio entrante → WhatsAppInbox guarda type=audio, body=null
+  → ProcessWhatsAppMessage → WhatsAppAudio
+      1. Descarga el audio con Evolution (/chat/getBase64FromMediaMessage).
+      2. Lo guarda en el disco privado (storage/app/private/whatsapp/audio/...).
+      3. Lo transcribe con AudioTranscriber y guarda el texto en media_context (interno).
+  → WhatsappBotService lee media_context como si el cliente lo hubiera escrito:
+    mismas intenciones, mismo flujo y mismas acciones (cita, turno, cancelar, estado...).
+```
+
+- En el panel, el hilo muestra solo el reproductor de audio (`<audio controls>`). La transcripción
+  **no** se muestra en el chat, ni en el JSON del panel, ni en las notificaciones: es contexto
+  interno para que el bot entienda y responda. El archivo se sirve solo con sesión de
+  administrador y solo desde su conversación.
+- El audio se guarda antes de transcribir: si la transcripción falla o no hay llave configurada,
+  el equipo igual puede escucharlo en el panel y el bot pide al cliente que escriba por texto.
+- La transcripción usa un proveedor compatible con OpenAI; por defecto **Groq** (plan gratuito):
+
+```env
+TRANSCRIPTION_PROVIDER=groq
+TRANSCRIPTION_API_KEY=            # llave gratuita de https://console.groq.com/keys
+TRANSCRIPTION_BASE_URL=https://api.groq.com/openai/v1
+TRANSCRIPTION_MODEL=whisper-large-v3-turbo
+TRANSCRIPTION_LANGUAGE=es
+```
+
+- Las notas de voz usan OGG/Opus (estándar de WhatsApp), formato aceptado directamente por Groq;
+  no hace falta ffmpeg ni conversión. Tamaño máximo: 25 MB.
+- Si el bot está en pausa, el audio se guarda y se transcribe para el equipo, pero el bot no responde.
+- El texto transcrito queda en `whatsapp_messages.media_context`; los mensajes de voz anteriores a
+  esta función no se reescriben.
+
+---
+
+## 3.2 Fotos y conversación natural
+
+- Una foto entrante (con o sin leyenda) se guarda como `type=image`, con la leyenda en `body`.
+- `ProcessWhatsAppMessage → WhatsAppImage` descarga la foto desde Evolution, la guarda en el disco
+  privado (`storage/app/private/whatsapp/image/...`) y la muestra en el hilo del panel con una
+  ruta autenticada (`whatsapp.chat.image`, solo para personal logueado de esa conversación).
+- Si hay IA configurada (`WHATSAPP_AI_API_KEY`), un modelo de visión describe la foto y esa
+  descripción queda en `media_context` como contexto interno (nunca se muestra en el chat).
+- El bot responde a la foto de forma natural: si es un estilo de corte, confirma que sí se puede
+  hacer con las observaciones del cliente y lo invita a agendar. Si el cliente responde que sí,
+  el bot inicia la reserva (`style_reply` → `book_name`). Sin IA, usa un texto humano ya preparado.
+- Para mensajes que no coinciden con el menú (preguntas generales, dudas de cuidado, charla),
+  el bot conserva primero sus acciones deterministas (agendar, cancelar, precios, horarios…) y,
+  si no reconoce la intención, pide una respuesta natural a `Concierge` usando solo los datos
+  reales del negocio y el historial reciente. Nunca inventa disponibilidad ni ejecuta reservas.
+- La IA es opcional y compatible con OpenAI (`/chat/completions`):
+
+```env
+WHATSAPP_AI_PROVIDER=groq
+WHATSAPP_AI_API_KEY=              # opcional; misma llave gratuita de console.groq.com/keys
+WHATSAPP_AI_BASE_URL=https://api.groq.com/openai/v1
+WHATSAPP_AI_MODEL=openai/gpt-oss-20b
+WHATSAPP_AI_VISION_MODEL=qwen/qwen3.8-27b
+WHATSAPP_AI_HISTORY=8
+```
+
+- Si falta la llave, el proveedor falla o el modelo no está disponible, el bot no se cae:
+  sigue con sus reglas, el texto de foto ya preparado y el menú habitual.
+
+---
+
 ## 4. La bandeja del panel
 
 Menú **WhatsApp → Bandeja de chat**:
 
 - Lista de conversaciones con nombre, último mensaje y contador de sin leer.
-- Hilo de mensajes con refresco automático cada 5 s (no hay que recargar la página).
+- Hilo de mensajes con refresco automático (no hay que recargar la página).
+- Las notas de voz se escuchan en el mismo globo (sin mostrar la transcripción).
+- Las fotos se ven en el globo con su leyenda, si la traen.
 - El equipo escribe y envía: el mensaje queda guardado con su estado (enviado, entregado, leído).
 - Botón **Pausar bot / Reanudar bot** por conversación.
 - El menú lateral muestra el total de mensajes sin leer.
@@ -158,11 +229,15 @@ Menú **WhatsApp → Bandeja de chat**:
 
 ```
 php artisan test --filter=WhatsAppBotTest
+php artisan test --filter=WhatsAppAudioTest
+php artisan test --filter=WhatsAppImageTest
 ```
 
 Las pruebas cubren: rechazo sin apikey, entrada en la bandeja, confirmación y cancelación de
 citas por el bot, estado de turnos, precios/horarios, reservas, ignoro de grupos y mensajes
-propios, no duplicados en reintentos y envío manual del equipo. Salen a internet cero peticiones:
+propios, no duplicados en reintentos, envío manual del equipo, notas de voz (descarga,
+transcripción interna, reproducción en el panel, fallos y bot en pausa) y fotos con conversación
+natural (descarga, vista privada, respuesta con o sin IA y paso a reserva). Salen a internet cero peticiones:
 todo queda simulado con `Http::fake`.
 
 Para probar en local con tu teléfono, tu página debe ser visible para Northflank (HTTPS):
@@ -178,6 +253,7 @@ antes de pulsar **Conectar webhook automático**.
 | `401` en los logs del webhook | Falta o cambió la apikey | Revisa `EVOLUTION_APIKEY` y `EVOLUTION_WEBHOOK_SECRET`; pulsa **Conectar webhook automático** de nuevo. |
 | El QR no aparece | `EVOLUTION_URL` mal escrita o Evolution caído | Abre `EVOLUTION_URL/instance/fetchInstances` con la cabecera `apikey`. |
 | Entra el mensaje pero no responde el bot | `WHATSAPP_BOT_ENABLED=false` o bot pausado en ese chat | Actívalo en `.env` o en el botón del hilo. |
+| El audio se escucha en el panel pero el bot pide texto | Falta `TRANSCRIPTION_API_KEY` o el proveedor rechazó la transcripción | Revisa la llave en `.env`, `php artisan config:clear` y el log (`Transcripción de audio`). |
 | Los avisos salen como "simulados" en el log | Falta URL o apikey | `php artisan config:clear` y revisa el `.env`. |
 | Llega todo bien pero nada automático | Sin cron / scheduler | `* * * * * php artisan schedule:run` (ver `docs/NOTIFICACIONES.md`). |
 | El webhook no recibe nada | `APP_URL` incorrecta en producción | Corrige `APP_URL` y vuelve a dar de alta el webhook. |

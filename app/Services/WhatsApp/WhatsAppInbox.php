@@ -95,10 +95,6 @@ class WhatsAppInbox
     /** Tipo legible para guardar: text, image, audio, video, sticker, document... */
     public function typeFrom(array $data, ?string $text): string
     {
-        if ($text !== null) {
-            return 'text';
-        }
-
         $raw = (string) ($data['messageType'] ?? '');
 
         $map = [
@@ -111,10 +107,22 @@ class WhatsAppInbox
             'contactMessage' => 'contact',
         ];
 
+        // Primero el medio: una foto con leyenda sigue siendo una foto (la leyenda va en body).
         foreach ($map as $needle => $type) {
             if (str_contains($raw, $needle)) {
                 return $type;
             }
+        }
+
+        $message = is_array($data['message'] ?? null) ? $data['message'] : [];
+        foreach ($map as $needle => $type) {
+            if (array_key_exists($needle, $message)) {
+                return $type;
+            }
+        }
+
+        if ($text !== null) {
+            return 'text';
         }
 
         return $raw !== '' ? Str::limit($raw, 20, '') : 'media';
@@ -153,7 +161,11 @@ class WhatsAppInbox
 
         $text = $this->textFrom($data);
         $type = $this->typeFrom($data, $text);
-        $preview = $text !== null ? $text : '['.$type.']';
+        $preview = $text ?? match ($type) {
+            'audio' => '🎙️ Nota de voz',
+            'image' => '📷 Foto',
+            default => '['.$type.']',
+        };
 
         $conversation = $this->findConversation($phone, $jid);
         $isNewBurst = ! $conversation->exists || (int) $conversation->unread_count === 0;
@@ -201,10 +213,15 @@ class WhatsAppInbox
     public function notifyIncoming(WhatsAppMessage $message): void
     {
         $conversation = $message->conversation;
+        $preview = match ($message->type) {
+            'audio' => '🎙️ Nota de voz',
+            'image' => filled($message->body) ? (string) $message->body : '📷 Foto',
+            default => $message->body ?? '['.$message->type.']',
+        };
         StaffNotification::record(
             'whatsapp_message',
             'WhatsApp: '.$conversation->contactLabel(),
-            Str::limit($message->body ?? '['.$message->type.']', 200, ''),
+            Str::limit($preview, 200, ''),
             route('whatsapp.chat.show', $conversation, false),
         );
     }

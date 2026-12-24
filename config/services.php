@@ -69,6 +69,32 @@ return [
         ],
     ],
 
+    // Transcripción de notas de voz de WhatsApp (proveedor compatible con OpenAI).
+    // Por defecto Groq, que tiene plan gratuito; sin llave el audio se guarda pero el bot pide texto.
+    'transcription' => [
+        'provider' => env('TRANSCRIPTION_PROVIDER', 'groq'),
+        'api_key' => env('TRANSCRIPTION_API_KEY', env('GROQ_API_KEY')),
+        'base_url' => env('TRANSCRIPTION_BASE_URL', 'https://api.groq.com/openai/v1'),
+        'model' => env('TRANSCRIPTION_MODEL', 'whisper-large-v3-turbo'),
+        'language' => env('TRANSCRIPTION_LANGUAGE', 'es'),
+        'timeout' => (int) env('TRANSCRIPTION_TIMEOUT', 30),
+        'prompt' => env('TRANSCRIPTION_PROMPT', 'Cliente de una barbería en Colombia pidiendo citas, turnos, servicios, barberos, precios, horarios, confirmaciones o cancelaciones.'),
+    ],
+
+    // Conversación natural del bot y lectura de fotos (API compatible con OpenAI).
+    // Opcional: sin llave, el bot responde con sus reglas y un texto humano ya preparado.
+    // Con Groq gratis: crea una llave en console.groq.com y ponla en WHATSAPP_AI_API_KEY.
+    'ai' => [
+        'provider' => env('WHATSAPP_AI_PROVIDER', 'groq'),
+        'api_key' => env('WHATSAPP_AI_API_KEY'),
+        'base_url' => env('WHATSAPP_AI_BASE_URL', 'https://api.groq.com/openai/v1'),
+        'model' => env('WHATSAPP_AI_MODEL', 'openai/gpt-oss-20b'),
+        'vision_model' => env('WHATSAPP_AI_VISION_MODEL', 'qwen/qwen3.8-27b'),
+        'timeout' => (int) env('WHATSAPP_AI_TIMEOUT', 20),
+        // Cuántos mensajes recientes del hilo se le pasan al modelo como contexto.
+        'history' => (int) env('WHATSAPP_AI_HISTORY', 8),
+    ],
+
     // Evolution API (WhatsApp propio, sin cuotas de Meta). Corre en Northflank y tu Laravel
     // se conecta por HTTP con la cabecera "apikey". Ver docs/WHATSAPP.md.
     'evolution' => [

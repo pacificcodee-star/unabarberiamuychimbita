@@ -10,6 +10,7 @@ use App\Services\WhatsApp\WhatsAppLive;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\Rule;
 
 /**
@@ -79,6 +80,21 @@ class WhatsAppChatController extends Controller
             ->orderBy('id')
             ->get();
 
+        // Un audio o una foto llegan primero vacíos y se completan en segundo plano (descarga/análisis).
+        // Se reenvían los recientes que ya tienen archivo para que el hilo muestre el reproductor o la foto.
+        $updated = $after > 0
+            ? $conversation->messages()
+                ->where('id', '<=', $after)
+                ->whereIn('type', ['audio', 'image'])
+                ->whereNotNull('media_path')
+                ->where('updated_at', '>=', now()->subMinutes(30))
+                ->orderByDesc('updated_at')
+                ->limit(50)
+                ->get()
+                ->sortBy('id')
+                ->values()
+            : collect();
+
         if ($after > 0) {
             $conversation->markAsRead();
         }
@@ -88,18 +104,8 @@ class WhatsAppChatController extends Controller
             ->latest('id')->limit(30)->get(['id', 'status']);
 
         return response()->json([
-            'messages' => $messages->map(fn (WhatsAppMessage $message) => [
-                'id' => $message->id,
-                'direction' => $message->direction,
-                'body' => $message->body,
-                'type' => $message->type,
-                'status' => $message->statusLabel(),
-                'sender_name' => $message->sender_name,
-                'created_at' => $message->created_at?->format('d/m/Y H:i'),
-                'status_key' => $message->status,
-                'time' => $message->created_at?->format('H:i'),
-                'day' => $message->created_at?->format('d/m/Y'),
-            ]),
+            'messages' => $messages->map(fn (WhatsAppMessage $message) => $this->presentMessage($message)),
+            'updated' => $updated->map(fn (WhatsAppMessage $message) => $this->presentMessage($message)),
             'unread' => $conversation->unread_count,
             'receipts' => $receipts->map(fn (WhatsAppMessage $message) => [
                 'id' => $message->id, 'status' => $message->statusLabel(), 'status_key' => $message->status,
@@ -107,6 +113,59 @@ class WhatsAppChatController extends Controller
             'bot_active' => $conversation->bot_active,
             'advisor_wait_until' => $conversation->advisor_wait_until?->toIso8601String(),
         ])->header('Cache-Control', 'private, no-store');
+    }
+
+    /** Devuelve la nota de voz guardada en el disco privado (soporta saltos/seek del reproductor). */
+    public function audio(WhatsAppConversation $conversation, WhatsAppMessage $message)
+    {
+        abort_unless((int) $message->conversation_id === (int) $conversation->id, 404);
+        abort_unless($message->type === 'audio' && $message->hasStoredAudio(), 404);
+
+        $disk = Storage::disk('local');
+        abort_unless($disk->exists((string) $message->media_path), 404);
+
+        return response()->file($disk->path((string) $message->media_path), [
+            'Content-Type' => $message->audioMime(),
+            'Content-Disposition' => 'inline; filename="'.basename((string) $message->media_path).'"',
+            'Cache-Control' => 'private, max-age=3600',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    /** Devuelve la foto guardada en el disco privado para verla en el panel. */
+    public function image(WhatsAppConversation $conversation, WhatsAppMessage $message)
+    {
+        abort_unless((int) $message->conversation_id === (int) $conversation->id, 404);
+        abort_unless($message->type === 'image' && $message->hasStoredImage(), 404);
+
+        $disk = Storage::disk('local');
+        abort_unless($disk->exists((string) $message->media_path), 404);
+
+        return response()->file($disk->path((string) $message->media_path), [
+            'Content-Type' => $message->imageMime(),
+            'Content-Disposition' => 'inline; filename="'.basename((string) $message->media_path).'"',
+            'Cache-Control' => 'private, max-age=3600',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    private function presentMessage(WhatsAppMessage $message): array
+    {
+        return [
+            'id' => $message->id,
+            'direction' => $message->direction,
+            'body' => $message->body,
+            'type' => $message->type,
+            'status' => $message->statusLabel(),
+            'sender_name' => $message->sender_name,
+            'created_at' => $message->created_at?->format('d/m/Y H:i'),
+            'updated_at' => $message->updated_at?->toIso8601String(),
+            'audio_url' => $message->audioUrl(),
+            'image_url' => $message->imageUrl(),
+            'status_key' => $message->status,
+            'time' => $message->created_at?->format('H:i'),
+            'day' => $message->created_at?->format('d/m/Y'),
+        ];
     }
 
     public function authorizeLive(Request $request, WhatsAppConversation $conversation, WhatsAppLive $live): JsonResponse

@@ -323,6 +323,26 @@ class EvolutionClient
         return Cache::has($this->sentKey($id));
     }
 
+    /**
+     * Descarga el archivo de un mensaje entrante (audio, imagen...) en base64.
+     * Se envía el objeto completo del webhook porque Evolution necesita la key del mensaje.
+     */
+    public function fetchMedia(array $webhookData): ?array
+    {
+        if (! $this->isConfigured() || $webhookData === []) {
+            return null;
+        }
+
+        $response = $this->request('POST', '/chat/getBase64FromMediaMessage/'.$this->instance(), [], [
+            'message' => $webhookData,
+            'convertToMp4' => false,
+        ]);
+
+        return is_array($response) && is_string($response['base64'] ?? null) && $response['base64'] !== ''
+            ? $response
+            : null;
+    }
+
     private function sentKey(string $id): string
     {
         return 'whatsapp:sent:'.hash('sha256', $id);

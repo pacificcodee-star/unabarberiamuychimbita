@@ -84,6 +84,10 @@ class WhatsappBotService
         }
 
         $text = trim((string) ($message->body ?? ''));
+        // Lo escuchado en una nota de voz es contexto interno para el bot, nunca texto visible del chat.
+        if ($message->type === 'audio') {
+            $text = trim((string) ($message->media_context ?? ''));
+        }
 
         $this->deferFlush = true;
         $this->flushPending = false;
@@ -91,20 +95,28 @@ class WhatsappBotService
         try {
             try {
                 $conversation->resumeIfAdvisorAbsent();
-                $linkReply = $conversation->hasRealPhone()
-                    ? $this->historyLink->respondToCommand($text, $conversation->realPhone())
-                    : null;
-                if ($linkReply !== null) {
-                    $reply = $linkReply;
-                } elseif (! $conversation->bot_active) {
-                    // Bot en pausa (el cliente pidió un asesor o el equipo lo pausó): el asesor atiende la charla,
-                    // pero el "SÍ" a la confirmación de una cita y la baja de avisos se siguen procesando.
-                    // Antes se ignoraban y la cita quedaba pendiente sin que nadie lo notara.
-                    $reply = $text === '' ? null : $this->pausedReply($conversation, $text);
+                if ($message->type === 'image') {
+                    $reply = $conversation->bot_active
+                        ? $this->imageReply($conversation, $message)
+                        : ($text === '' ? null : $this->pausedReply($conversation, $text));
+                } elseif ($message->type === 'audio' && $text === '') {
+                    $reply = $conversation->bot_active ? $this->audioNotUnderstood() : null;
                 } else {
-                    $reply = $text === ''
-                        ? $this->mainMenu($conversation)
-                        : $this->respond($conversation, $text);
+                    $linkReply = $conversation->hasRealPhone()
+                        ? $this->historyLink->respondToCommand($text, $conversation->realPhone())
+                        : null;
+                    if ($linkReply !== null) {
+                        $reply = $linkReply;
+                    } elseif (! $conversation->bot_active) {
+                        // Bot en pausa (el cliente pidió un asesor o el equipo lo pausó): el asesor atiende la charla,
+                        // pero el "SÍ" a la confirmación de una cita y la baja de avisos se siguen procesando.
+                        // Antes se ignoraban y la cita quedaba pendiente sin que nadie lo notara.
+                        $reply = $text === '' ? null : $this->pausedReply($conversation, $text);
+                    } else {
+                        $reply = $text === ''
+                            ? $this->mainMenu($conversation)
+                            : $this->respond($conversation, $text, (int) $message->id);
+                    }
                 }
             } catch (Throwable $e) {
                 Log::error('WhatsApp bot: no se pudo procesar el mensaje', [
@@ -186,7 +198,7 @@ class WhatsappBotService
         return trim((string) preg_replace('/\n\n1️⃣ 🏠 Volver al menú principal\.\n2️⃣ 👋 Finalizar conversación\.$/u', '', $reply));
     }
 
-    private function respond(WhatsAppConversation $conversation, string $text): ?string
+    private function respond(WhatsAppConversation $conversation, string $text, ?int $currentMessageId = null): ?string
     {
         $normalized = $this->normalize($text);
 
@@ -249,6 +261,32 @@ class WhatsappBotService
             }
         }
 
+        if ($step === 'style_reply') {
+            if ($saysYes) {
+                return $this->startBooking($conversation, 'cita')
+                    ."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking');
+            }
+
+            if (in_array($normalized, ['no', 'no gracias', 'así no', 'asi no', 'por ahora no', 'ahora no'], true)) {
+                $this->clearFlow($conversation->botIdentity());
+
+                return '¡Listo, sin problema! 😊 Cuando quieras te esperamos por aquí para consentirte.';
+            }
+        }
+
+        if ($step === 'chat_open') {
+            if ($saysYes) {
+                return $this->startBooking($conversation, 'cita')
+                    ."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking');
+            }
+
+            if (in_array($normalized, ['no', 'no gracias', 'por ahora no', 'ahora no'], true)) {
+                $this->clearFlow($conversation->botIdentity());
+
+                return '¡Listo, sin problema! 😊 Cuando quieras te esperamos por aquí para consentirte.';
+            }
+        }
+
         $numeric = KeycapNumber::parse($text);
 
         if ($numeric === 98) {
@@ -256,7 +294,7 @@ class WhatsappBotService
         }
 
         if ($flow === null) {
-            return $this->entry($conversation, $text, $numeric);
+            return $this->entry($conversation, $text, $numeric, $currentMessageId);
         }
 
         if ($numeric === 99) {
@@ -302,9 +340,27 @@ class WhatsappBotService
             // Texto libre en medio de un menú: primero se interpreta según el paso actual
             // (nombre del barbero, "lo más pronto", "mañana", "a las 3"…) y, si no aplica,
             // se atiende como una intención general (precios, cancelar, reservar…).
-            return $this->contextualBookingText($conversation, $flow, $text)
-                ?? $this->freeTextIntent($conversation, $text)
-                ?? $this->invalidOption($conversation, $flow);
+            $reply = $this->contextualBookingText($conversation, $flow, $text)
+                ?? $this->freeTextIntent($conversation, $text);
+
+            if ($reply !== null) {
+                return $reply;
+            }
+
+            $natural = $this->naturalReply($conversation, $text, $currentMessageId);
+            if ($natural !== null) {
+                if (in_array($step, ['menu', 'done', 'book_done', 'cancel_done'], true)) {
+                    $this->saveFlow($conversation->botIdentity(), [
+                        'step' => 'chat_open',
+                        'data' => [],
+                        'history' => [['step' => 'menu', 'data' => []]],
+                    ]);
+                }
+
+                return $natural;
+            }
+
+            return $this->invalidOption($conversation, $flow);
         }
 
         return $this->step($conversation, $flow, $numeric);
@@ -622,7 +678,7 @@ class WhatsappBotService
     }
 
     /** Primer mensaje sin flujo activo: avisos pendientes o el menú de bienvenida. */
-    private function entry(WhatsAppConversation $conversation, string $text, ?int $numeric): string
+    private function entry(WhatsAppConversation $conversation, string $text, ?int $numeric, ?int $currentMessageId = null): string
     {
         if ($numeric !== null) {
             return $this->reminderOrMenu($conversation, $numeric);
@@ -644,7 +700,25 @@ class WhatsappBotService
             }
         }
 
-        return $this->freeTextIntent($conversation, $text) ?? $this->mainMenu($conversation);
+        $intent = $this->freeTextIntent($conversation, $text);
+        if ($intent !== null) {
+            return $intent;
+        }
+
+        $natural = $this->naturalReply($conversation, $text, $currentMessageId);
+        if ($natural !== null) {
+            // La respuesta natural suele terminar invitando a agendar: si el cliente dice "sí",
+            // el siguiente mensaje inicia la reserva en vez de volver al menú.
+            $this->saveFlow($conversation->botIdentity(), [
+                'step' => 'chat_open',
+                'data' => [],
+                'history' => [['step' => 'menu', 'data' => []]],
+            ]);
+
+            return $natural;
+        }
+
+        return $this->mainMenu($conversation);
     }
 
     /** Responde al recordatorio de cita (30 min) o de turno (15 min) cuando el cliente contesta 1, 2 o 3. */
@@ -701,6 +775,8 @@ class WhatsappBotService
             'book_done' => $this->handleDone($conversation, $flow, $n),
             'done' => $this->handleDone($conversation, $flow, $n),
             'services' => $this->handleServices($conversation, $n),
+            'style_reply' => $this->menuOption($conversation, $n),
+            'chat_open' => $this->menuOption($conversation, $n),
             'barbers' => $this->handleBarbers($conversation, $n),
             'consult' => $this->handleConsult($conversation, $n),
             'modify' => $this->handleModify($conversation, $flow, $n),
@@ -3243,6 +3319,48 @@ class WhatsappBotService
             .'Por favor, responde *únicamente* con el emoji del número disponible en el menú (1️⃣, 2️⃣, 3️⃣…).'."\n\n"
             .KeycapNumber::format(1).' 🔁 Intentar nuevamente.'."\n"
             .KeycapNumber::format(2).' 🏠 Regresar al menú principal.';
+    }
+
+    /** Responde a una foto como lo haría alguien del equipo y deja lista la invitación a agendar. */
+    private function imageReply(WhatsAppConversation $conversation, WhatsAppMessage $message): string
+    {
+        $flow = $this->flowForConversation($conversation);
+        $step = (string) ($flow['step'] ?? '');
+        $inBooking = $flow !== null && ! in_array($step, ['menu', 'done', 'book_done', 'cancel_done', 'style_reply'], true);
+
+        $reply = $message->hasStoredImage()
+            ? app(Concierge::class)->replyToImage($conversation, $message, $inBooking)
+            : null;
+
+        if ($reply === null || trim($reply) === '') {
+            $reply = $inBooking
+                ? '¡Qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer, con las observaciones de tu preferencia. ✂️ Seguimos con tu reserva cuando quieras.'
+                : '¡Uy, qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer, con las observaciones de tu preferencia. ✂️'."\n\n"
+                    .'¿Te gustaría agendarlo? Escríbeme *sí* y lo dejamos listo. 😉';
+        }
+
+        if (! $inBooking) {
+            $this->saveFlow($conversation->botIdentity(), [
+                'step' => 'style_reply',
+                'data' => [],
+                'history' => [['step' => 'menu', 'data' => []]],
+            ]);
+        }
+
+        return $reply;
+    }
+
+    /** Respuesta conversacional para mensajes que no siguen el menú; null si no hay IA configurada. */
+    private function naturalReply(WhatsAppConversation $conversation, string $text, ?int $beforeId = null): ?string
+    {
+        return app(Concierge::class)->reply($conversation, $text, $beforeId);
+    }
+
+    private function audioNotUnderstood(): string
+    {
+        return '🎙️ No pude escuchar bien tu nota de voz.'."\n\n"
+            .'¿Me lo escribes por texto? Por ejemplo: *"Quiero una cita"*, *"Quiero un turno"* o *"Quiero cancelar mi reserva"*. 🙏'."\n\n"
+            .'También puedes escribir *menú* para ver las opciones.';
     }
 
     private function handleInvalid(WhatsAppConversation $conversation, array $flow, int $n): string
