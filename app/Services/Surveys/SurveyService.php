@@ -68,7 +68,7 @@ class SurveyService
 
     public function invite(Appointment|Turn $subject): ?SurveyInvitation
     {
-        if (! config('encuestas.enabled') || ! $this->isDone($subject)) {
+        if (! config('encuestas.enabled') || ! config('encuestas.send_invitations', false) || ! $this->isDone($subject)) {
             return null;
         }
         // Encuesta solo por WhatsApp: sin autorización de WhatsApp o sin celular no hay cómo enviarla.
