@@ -77,7 +77,7 @@ class ClientNotifier
             $turn,
             'turn_called',
             '¡Llegó tu turno '.$this->number($turn).'!',
-            "¡Llegó tu turno! {$reason} Puedes pasar. Tienes {$grace} minutos para llegar.",
+            "¡Llegó tu turno ".$this->number($turn)."! {$reason} Ya puedes acercarte para recibir tu servicio. Tienes {$grace} minutos para llegar.",
             ttlMinutes: (int) config('notificaciones.ttl_minutes.turn_called', 15),
         );
     }
@@ -98,17 +98,17 @@ class ClientNotifier
             ->update(['status' => ClientNotification::CANCELLED, 'updated_at' => now()]);
 
         $body = '¡Hola'.($this->firstName($turn->client_name) !== '' ? ', '.$this->firstName($turn->client_name) : '')."!\n\n"
-            .'¡Tenemos una actualización importante sobre tu turno!'."\n\n"
-            .'Tu atención en '.$this->brand().' está próxima a comenzar.'."\n\n"
-            .'💈 Número de turno: '.$this->number($turn)."\n"
-            .($turn->service ? '✂️ Servicio: '.$turn->service->name."\n" : '')
-            .($turn->barber ? '💈 Barbero: '.$turn->barber->name."\n" : '')
-            ."\n".'⏳ Tiempo estimado para iniciar tu atención: '.max(1, $minutesBefore).' minutos.'."\n\n"
-            .'¿Deseas continuar con tu turno?'."\n\n"
-            .'1. Sí, deseo recibir el servicio.'."\n"
+            .'Tu turno está próximo. Queremos que estés preparado para recibir tu servicio en '.$this->brand().'.'."\n\n"
+            .'💈 *Turno:* '.$this->number($turn)."\n"
+            .($turn->service ? '✂️ *Servicio:* '.$turn->service->name."\n" : '')
+            .($turn->barber ? '💈 *Barbero:* '.$turn->barber->name."\n" : '')
+            .'🕒 *Hora estimada de atención:* '.$this->time($startAt)."\n"
+            .'⏳ *Tiempo aproximado:* '.max(1, $minutesBefore).' minutos.'."\n\n"
+            .'Por favor mantente atento a tu WhatsApp. Este es un aviso previo; espera nuestro mensaje de llamado para acercarte.'."\n\n"
+            .'¿Deseas conservar tu turno?'."\n"
+            .'1. Sí, confirmaré mi asistencia.'."\n"
             .'2. Cancelar mi turno.'."\n"
-            .'3. Necesito más información.'."\n\n"
-            .'Selecciona una opción para actualizar el estado de tu turno.';
+            .'3. Necesito ayuda.';
 
         $this->queue($turn, 'turn_reminder', 'Tu turno está por comenzar', $body, ttlMinutes: 15, stamp: $stamp);
     }
@@ -340,19 +340,16 @@ class ClientNotifier
         $date = $start->copy()->locale('es')->translatedFormat('l j \d\e F');
         $texts = [
             30 => [
-                'Recordatorio: tu cita es en 30 minutos',
-                '¡Hola'.($this->firstName($appointment->client_name) !== '' ? ', '.$this->firstName($appointment->client_name) : '')."!\n\n"
-                .'Te recordamos que dentro de 30 minutos tienes una cita programada en '.$this->brand().".\n\n"
-                .'📅 Fecha: '.$date."\n"
-                .'🕒 Hora: '.$hour."\n"
-                .($appointment->service?->name ? '✂️ Servicio: '.$appointment->service->name."\n" : '')
-                .'💈 Barbero: '.$barber."\n\n"
-                .'¿Deseas mantener tu reserva?'."\n\n"
-                .'1. Confirmar mi asistencia.'."\n"
-                .'2. Cancelar mi cita.'."\n"
-                .'3. Hablar con un asesor.'."\n\n"
-                .'Tu confirmación nos ayuda a organizar mejor nuestra agenda.'."\n\n"
-                .'¡Te esperamos!',
+                'Tu cita es en 30 minutos',
+                "¡Hola".($this->firstName($appointment->client_name) !== '' ? ', '.$this->firstName($appointment->client_name) : '')."!\n\n"
+                .'¡Tu cita está próxima! En 30 minutos te esperamos en '.$this->brand().'.'."\n\n"
+                .'📅 *Fecha:* '.$date."\n"
+                .'🕒 *Hora:* '.$hour."\n"
+                .($appointment->service?->name ? '✂️ *Servicio:* '.$appointment->service->name."\n" : '')
+                .'💈 *Barbero:* '.$barber."\n\n"
+                .'Te recomendamos llegar 5 minutos antes para comenzar a tiempo.'."\n\n"
+                .'Si necesitas cancelar o tienes alguna novedad, responde *CANCELAR* o escríbenos por este chat.'."\n\n"
+                .'¡Estamos listos para atenderte. Te esperamos!',
             ],
         ];
 
@@ -541,6 +538,14 @@ class ClientNotifier
             return false;
         }
         $notification->refresh();
+
+        // Las invitaciones de encuesta están desactivadas: también se bloquean las que ya
+        // estaban pendientes antes de publicar este cambio, para que ninguna salga por WhatsApp o push.
+        if ($notification->type === 'survey_invite') {
+            $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'Envío de encuestas desactivado.']);
+
+            return false;
+        }
 
         $subject = $notification->notifiable;
         $subjectCancelled = $subject && in_array($subject->status, ['cancelado', 'cancelada'], true);
