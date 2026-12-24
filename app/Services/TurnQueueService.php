@@ -235,6 +235,16 @@ class TurnQueueService
         return $this->walkQueue($barberId)[1];
     }
 
+    /** Hora aproximada de llegada del turno según la fila actual, o null si ya no está esperando hoy. */
+    public function estimatedArrivalAt(Turn $turn): ?Carbon
+    {
+        if ($turn->status !== 'esperando' || ! $turn->turn_date?->isToday()) {
+            return null;
+        }
+
+        return $this->estimates((int) $turn->barber_id)[$turn->id]['start_at'] ?? null;
+    }
+
     /** @return array{0: array<int, array{ahead:int, call_at:Carbon, start_at:Carbon, end_at:Carbon}>, 1: Carbon} */
     private function walkQueue(int $barberId): array
     {
@@ -339,7 +349,7 @@ class TurnQueueService
                         StaffNotification::record('turn_called', "Turno #{$turn->turn_number} llamado: {$turn->client_name}", 'Se le avisó que puede pasar. Tiene '.$this->graceMinutes().' minutos para llegar.', $url, $barberId);
                     }
                 } else {
-                    $this->notifier->turnNext($turn, $estimates[$turn->id]['call_at'] ?? null);
+                    $this->notifier->turnNext($turn, $estimates[$turn->id]['start_at'] ?? null);
                 }
             }
         }

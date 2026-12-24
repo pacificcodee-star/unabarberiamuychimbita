@@ -5,6 +5,7 @@ namespace App\Services\WhatsApp;
 use App\Models\Appointment;
 use App\Models\SiteSetting;
 use App\Models\Turn;
+use App\Support\TurnMessages;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -49,17 +50,21 @@ class BookingMessenger
             return false;
         }
 
-        // Si el cliente autorizó WhatsApp, ClientNotifier ya le manda "Tu turno ha sido confirmado": no se duplica.
+        // Si el cliente autorizó WhatsApp, ClientNotifier ya le manda la confirmación del turno: no se duplica.
         if ($turn->whatsapp_consent) {
             return false;
         }
 
-        $body = $this->greeting($turn->client_name).' Tu turno *'.$this->number($turn).'* en *'.$this->brand().'* quedó registrado correctamente'
-            .($turn->barber?->name ? ' con *'.$turn->barber->name.'*' : '')
-            .($turn->service?->name ? ' ('.$turn->service->name.')' : '').".\n"
-            .'Te avisaremos por aquí cuando sea tu turno.';
+        $sent = $this->send($turn->client_phone, $turn->client_name, TurnMessages::confirmed($turn));
 
-        return $this->send($turn->client_phone, $turn->client_name, $body);
+        if ($sent) {
+            app(WhatsappBotService::class)->rememberTurnConfirmation(
+                app(\App\Services\WhatsAppService::class)->normalizePhone((string) $turn->client_phone),
+                (int) $turn->id,
+            );
+        }
+
+        return $sent;
     }
 
     private function send(string $phone, ?string $name, string $body): bool

@@ -533,6 +533,23 @@ class SurveySystemTest extends TestCase
         $this->getJson($this->url($appointment, 'survey.state'))->assertJson(['status' => 'completada']);
     }
 
+    public function test_whatsapp_survey_prompts_and_accepts_keycap_emojis(): void
+    {
+        $this->whatsappConfig();
+        config(['encuestas.send_invitations' => true]);
+        $this->finishedAndSent();
+
+        $this->write('5️⃣')->assertOk();
+        $session = SurveySession::firstOrFail();
+        $this->assertSame('5', $session->answerFor('experiencia')->value);
+
+        Http::assertSent(fn ($request) => str_contains((string) ($request['text'] ?? ''), '1️⃣')
+            && str_contains((string) ($request['text'] ?? ''), '6️⃣'));
+
+        $this->write('2️⃣')->assertOk();
+        $this->assertSame('atencion', $session->fresh('answers')->answerFor('lo_mejor')->value);
+    }
+
     public function test_whatsapp_survey_can_go_back_skip_and_pause_without_hijacking_the_bot(): void
     {
         $this->whatsappConfig();

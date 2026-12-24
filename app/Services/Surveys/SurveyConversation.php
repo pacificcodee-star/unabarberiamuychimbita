@@ -6,6 +6,7 @@ use App\Models\Appointment;
 use App\Models\SurveyInvitation;
 use App\Models\SurveySession;
 use App\Models\Turn;
+use App\Support\KeycapNumber;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
@@ -50,7 +51,10 @@ class SurveyConversation
 
         if (! $session) {
             // Solo empieza si el mensaje responde la primera pregunta (1–5) o pide la encuesta.
-            if (! in_array($t, self::START, true) && ! preg_match('/^[1-5]$/', $t)) {
+            $stars = KeycapNumber::parse($text);
+            $startsWithRating = $stars !== null ? $stars >= 1 && $stars <= 5 : preg_match('/^[1-5]$/', $t) === 1;
+
+            if (! in_array($t, self::START, true) && ! $startsWithRating) {
                 return null;
             }
             $session = $this->surveys->session($invitation, 'whatsapp');
@@ -127,6 +131,11 @@ class SurveyConversation
     private function parse(array $question, string $raw, string $t): string|false|null
     {
         if ($question['type'] === 'stars') {
+            $stars = KeycapNumber::parse($raw);
+            if ($stars !== null && $stars >= 1 && $stars <= 5) {
+                return (string) $stars;
+            }
+
             if (preg_match('/^([1-5])(\s*(estrellas?|de 5))?$/', $t, $m)) {
                 return $m[1];
             }
@@ -138,6 +147,10 @@ class SurveyConversation
             return $this->looksLikeBotRequest($t) ? false : trim($raw);
         }
         $options = $question['options'] ?? [];
+        $choice = KeycapNumber::parse($raw);
+        if ($choice !== null && isset($options[$choice - 1])) {
+            return $options[$choice - 1]['value'];
+        }
         if (preg_match('/^\d{1,2}$/', $t) && isset($options[(int) $t - 1])) {
             return $options[(int) $t - 1]['value'];
         }
@@ -169,14 +182,14 @@ class SurveyConversation
         $lines[] = $question['text'];
         if ($question['type'] === 'stars') {
             $lines[] = '';
-            $lines[] = 'Responde con un número del *1* (malo) al *5* (excelente).';
+            $lines[] = 'Responde con el emoji del número: '.KeycapNumber::format(1).' (malo) a '.KeycapNumber::format(5).' (excelente).';
         } elseif ($question['type'] === 'text') {
             $lines[] = '';
             $lines[] = 'Escríbelo en un mensaje'.($question['optional'] ? ', o responde *omitir*.' : '.');
         } else {
             $lines[] = '';
             foreach ($question['options'] as $i => $option) {
-                $lines[] = ($i + 1).'. '.$option['label'];
+                $lines[] = KeycapNumber::format($i + 1).' '.$option['label'];
             }
             if ($question['optional']) {
                 $lines[] = '';

@@ -12,6 +12,7 @@ use App\Models\Turn;
 use App\Models\User;
 use App\Models\WhatsAppConversation;
 use App\Services\TurnQueueService;
+use App\Services\TurnService;
 use App\Services\WhatsApp\WhatsappBotService;
 use App\Support\ClientServiceAccess;
 use Carbon\Carbon;
@@ -70,8 +71,8 @@ class BotCitaTurnoTest extends TestCase
     {
         $menu = $this->escribir('hola');
 
-        $this->assertStringContainsString('1. 📅 Agendar una cita', $menu);
-        $this->assertStringContainsString('2. 🎟️ Tomar un turno', $menu);
+        $this->assertStringContainsString('1️⃣ 📅 Agendar una cita', $menu);
+        $this->assertStringContainsString('2️⃣ 🎟️ Tomar un turno', $menu);
     }
 
     public function test_confirmar_en_whatsapp_actualiza_la_pwa_pero_el_historial_espera_la_llegada_real(): void
@@ -734,7 +735,8 @@ class BotCitaTurnoTest extends TestCase
         $this->assertStringNotContainsString('Andres Cita', $barberos);
 
         $preview = $this->escribir('1'); // barbero
-        $this->assertStringContainsString('Responde *SÍ* o *1*', $preview);
+        $this->assertStringContainsString('1️⃣ ✅ Sí, confirmar mi turno.', $preview);
+        $this->assertStringContainsString('Responde con el emoji del número de tu elección.', $preview);
         $this->assertDatabaseCount('turns', 0);
         $this->assertDatabaseMissing('staff_notifications', ['type' => 'turn_new']);
 
@@ -865,7 +867,7 @@ class BotCitaTurnoTest extends TestCase
 
         $this->escribir('hola');
         $pide = $this->escribir('7'); // cancelar una reserva
-        $this->assertStringContainsString('1. 📅 Mi cita', $pide);
+        $this->assertStringContainsString('1️⃣ 📅 Mi cita', $pide);
 
         $this->assertStringContainsString('nombre y apellido', $this->escribir('1'));
 
@@ -984,5 +986,60 @@ class BotCitaTurnoTest extends TestCase
 
         $this->assertSame(1, Turn::count());
         $this->assertSame(1, Appointment::count()); // no se creó ninguna cita desde Turnos
+    }
+
+    public function test_el_bot_acepta_emojis_de_numero_y_permite_cancelar_el_turno_desde_la_confirmacion(): void
+    {
+        config(['services.evolution.reply_delay_seconds' => 0, 'services.evolution.send_gap_ms' => 0]);
+
+        $service = Service::firstOrFail();
+        $primero = app(TurnService::class)->createFor($this->deTurno, [
+            'service_id' => $service->id,
+            'client_name' => 'Primero',
+            'client_phone' => '3009990000',
+        ], notify: false, advanceQueue: false);
+        $primero->update(['status' => 'atendiendo', 'started_at' => now()]);
+
+        $menu = $this->escribir('hola');
+        $this->assertStringContainsString('1️⃣ 📅 Agendar una cita', $menu);
+        $this->assertStringContainsString('2️⃣ 🎟️ Tomar un turno', $menu);
+
+        $this->assertStringContainsString('nombre y apellido', $this->escribir('2️⃣'));
+        $this->assertStringContainsString('1️⃣ *Corte*', $this->escribir('Ana Gomez'));
+        $this->assertStringContainsString('1️⃣ *Carlos Turno*', $this->escribir('1️⃣'));
+
+        $preview = $this->escribir('1️⃣');
+        $this->assertStringContainsString('1️⃣ ✅ Sí, confirmar mi turno.', $preview);
+        $this->assertStringContainsString('Responde con el emoji del número de tu elección.', $preview);
+
+        $before = count(Http::recorded());
+        $this->escribir('1️⃣');
+        $confirmacion = Http::recorded()->slice($before)
+            ->map(fn ($pair) => (string) ($pair[0]['text'] ?? ''))
+            ->first(fn (string $text) => str_contains($text, 'quedó registrado correctamente'));
+
+        $this->assertNotNull($confirmacion, 'El bot debe enviar la confirmación del turno.');
+        $this->assertStringContainsString('✅ ¡Perfecto! Tu turno *#002* con *Carlos Turno* quedó registrado correctamente.', $confirmacion);
+        $this->assertStringContainsString('✂️ Servicio: *Corte*', $confirmacion);
+        $this->assertStringContainsString('👤 Cliente: *Ana Gomez*', $confirmacion);
+        $this->assertStringContainsString('🕒 Hora aproximada: 10:40 a. m.', $confirmacion);
+        $this->assertStringContainsString('📲 Recibirás por este chat el aviso cuando sea tu turno.', $confirmacion);
+        $this->assertStringContainsString('1️⃣ 🏠 Volver al menú principal.', $confirmacion);
+        $this->assertStringContainsString('2️⃣ 👋 Finalizar conversación.', $confirmacion);
+        $this->assertStringContainsString('3️⃣ ❌ Cancelar mi turno.', $confirmacion);
+
+        $turn = Turn::where('client_name', 'Ana Gomez')->firstOrFail();
+        $this->assertSame('esperando', $turn->status);
+
+        $confirmarCancelacion = $this->escribir('3️⃣');
+        $this->assertStringContainsString('¿Confirmas que deseas cancelar tu *turno #002*?', $confirmarCancelacion);
+        $this->assertStringContainsString('1️⃣ ✅ Sí, confirmar cancelación.', $confirmarCancelacion);
+
+        $this->escribir('1️⃣');
+        $this->assertSame('cancelado', $turn->fresh()->status);
+        $this->assertDatabaseHas('staff_notifications', [
+            'type' => 'client_cancelled',
+            'title' => 'Cliente anuló su turno (WhatsApp)',
+        ]);
     }
 }

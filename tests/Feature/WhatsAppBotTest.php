@@ -259,11 +259,11 @@ class WhatsAppBotTest extends TestCase
             $text = (string) $request['text'];
 
             return str_contains($text, 'fuera de nuestro horario de atención')
-                && str_contains($text, '4. 🔎 Consultar mi cita o turno.')
-                && str_contains($text, '5. ✏️ Modificar una reserva.')
-                && str_contains($text, '6. ❌ Cancelar una reserva.')
-                && str_contains($text, '7. 👋 Finalizar conversación.')
-                && str_contains($text, '8. 💬 Dejar una solicitud para un asesor.')
+                && str_contains($text, '4️⃣ 🔎 Consultar mi cita o turno.')
+                && str_contains($text, '5️⃣ ✏️ Modificar una reserva.')
+                && str_contains($text, '6️⃣ ❌ Cancelar una reserva.')
+                && str_contains($text, '7️⃣ 👋 Finalizar conversación.')
+                && str_contains($text, '8️⃣ 💬 Dejar una solicitud para un asesor.')
                 && ! str_contains($text, 'Tomar un turno');
         });
 
@@ -685,6 +685,54 @@ class WhatsAppBotTest extends TestCase
             && str_contains((string) ($pair[0]['number'] ?? ''), '3001234567')
             && preg_match('/quedó registrado|ha sido confirmado/u', (string) ($pair[0]['text'] ?? '')) === 1);
         $this->assertCount(1, $registro, 'El turno registrado debe avisarse una sola vez.');
+        $this->assertStringContainsString('🕒 Hora aproximada: 10:40 a. m.', (string) $registro->first()[0]['text']);
+    }
+
+    public function test_el_aviso_automatico_del_turno_usa_emojis_y_el_3_cancela_el_turno(): void
+    {
+        $barber = User::factory()->create(['name' => 'Rosa Barbera', 'role' => 'barbero', 'attention_mode' => 'llegada', 'active' => true]);
+        $service = Service::create(['name' => 'Combo completo', 'price' => 30000, 'duration_minutes' => 30, 'active' => true]);
+
+        $primero = app(TurnService::class)->createFor($barber, [
+            'service_id' => $service->id,
+            'client_name' => 'Primero',
+            'client_phone' => '3009990000',
+        ], notify: false, advanceQueue: false);
+        $primero->update(['status' => 'atendiendo', 'started_at' => now()]);
+
+        $turn = app(TurnService::class)->createFor($barber, [
+            'service_id' => $service->id,
+            'client_name' => 'Andres Moreno',
+            'client_phone' => '3001234567',
+            'whatsapp_consent' => true,
+        ]);
+
+        $this->assertSame('esperando', $turn->status);
+
+        $aviso = collect(Http::recorded())->map(fn ($pair) => (string) ($pair[0]['text'] ?? ''))
+            ->first(fn (string $text) => str_contains($text, 'quedó registrado correctamente'));
+
+        $this->assertNotNull($aviso, 'La confirmación automática del turno debe enviarse por WhatsApp.');
+        $this->assertStringContainsString('✅ ¡Perfecto! Tu turno *#002* con *Rosa Barbera* quedó registrado correctamente.', $aviso);
+        $this->assertStringContainsString('✂️ Servicio: *Combo completo*', $aviso);
+        $this->assertStringContainsString('👤 Cliente: *Andres Moreno*', $aviso);
+        $this->assertStringContainsString('🕒 Hora aproximada: 10:40 a. m.', $aviso);
+        $this->assertStringContainsString('1️⃣ 🏠 Volver al menú principal.', $aviso);
+        $this->assertStringContainsString('2️⃣ 👋 Finalizar conversación.', $aviso);
+        $this->assertStringContainsString('3️⃣ ❌ Cancelar mi turno.', $aviso);
+
+        // El cliente responde 3️⃣ al mensaje automático: se interpreta como "cancelar mi turno".
+        $before = count(Http::recorded());
+        $this->escribir('3️⃣')->assertOk();
+        $confirmacion = (string) (Http::recorded()->slice($before)->last()[0]['text'] ?? '');
+        $this->assertStringContainsString('¿Confirmas que deseas cancelar tu *turno #002*?', $confirmacion);
+
+        $this->escribir('1️⃣')->assertOk();
+        $this->assertSame('cancelado', $turn->fresh()->status);
+        $this->assertDatabaseHas('staff_notifications', [
+            'type' => 'client_cancelled',
+            'title' => 'Cliente anuló su turno (WhatsApp)',
+        ]);
     }
 
     public function test_el_bot_encuentra_la_cita_aunque_el_telefono_se_haya_guardado_con_espacios(): void

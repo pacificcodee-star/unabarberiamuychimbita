@@ -130,6 +130,7 @@ class ArrivalNotificationsTest extends TestCase
         $this->assertStringContainsString('Hola, Andrés. ¡Tenemos buenas noticias!', $notice->body);
         $this->assertStringContainsString('Tu hora estimada de llegada es a las 10:50 a. m.', $notice->body);
         $this->assertStringContainsString('Te recomendamos acercarte a la barbería', $notice->body);
+        $this->assertNotEmpty($this->whatsappTextsContaining('🕒 Hora aproximada: 10:50 a. m.', '573000000000'));
     }
 
     // Prueba B: el recordatorio queda exactamente 15 minutos antes de la hora de llegada (no del inicio imaginado).
@@ -388,5 +389,95 @@ class ArrivalNotificationsTest extends TestCase
             $this->assertSame($arrival->copy()->subMinutes(15)->timestamp, $reminder->scheduled_for->timestamp);
             $this->assertStringContainsString($arrival->format('g:i').' a. m.', $notice->body);
         }
+    }
+
+    public function test_la_hora_aproximada_de_confirmacion_usa_la_duracion_real_de_cada_servicio(): void
+    {
+        $long = Service::create(['name' => 'Largo', 'price' => 50000, 'duration_minutes' => 50, 'active' => true]);
+        $short = Service::create(['name' => 'Medio', 'price' => 30000, 'duration_minutes' => 20, 'active' => true]);
+        $tiny = Service::create(['name' => 'Corto', 'price' => 15000, 'duration_minutes' => 15, 'active' => true]);
+        $turns = app(TurnService::class);
+
+        $first = $turns->createFor($this->barber, [
+            'client_name' => 'Primero',
+            'service_id' => $long->id,
+            'client_phone' => '300 111 1111',
+        ], notify: false, advanceQueue: false);
+        $first->update(['status' => 'atendiendo', 'started_at' => now()]);
+
+        $turns->createFor($this->barber, [
+            'client_name' => 'Segundo',
+            'service_id' => $short->id,
+            'client_phone' => '300 222 2222',
+        ], notify: false, advanceQueue: false);
+
+        $turns->createFor($this->barber, [
+            'client_name' => 'Tercero',
+            'service_id' => $tiny->id,
+            'client_phone' => '300 333 3333',
+            'whatsapp_consent' => true,
+        ]);
+
+        // 10:00 + 50 min del primero + 10 de margen + 20 del segundo + 10 de margen = 11:30.
+        $confirmacion = $this->whatsappTextsContaining('quedó registrado correctamente', '573003333333');
+        $this->assertCount(1, $confirmacion);
+        $this->assertStringContainsString('🕒 Hora aproximada: 11:30 a. m.', $confirmacion[0]);
+    }
+
+    public function test_la_hora_aproximada_se_recalcula_cuando_un_servicio_termina_antes(): void
+    {
+        $long = Service::create(['name' => 'Largo', 'price' => 50000, 'duration_minutes' => 60, 'active' => true]);
+        $medium = Service::create(['name' => 'Medio', 'price' => 30000, 'duration_minutes' => 30, 'active' => true]);
+        $short = Service::create(['name' => 'Corto', 'price' => 15000, 'duration_minutes' => 15, 'active' => true]);
+        $turns = app(TurnService::class);
+
+        $first = $turns->createFor($this->barber, [
+            'client_name' => 'Primero',
+            'service_id' => $long->id,
+            'client_phone' => '300 111 1111',
+        ], notify: false, advanceQueue: false);
+        $first->update(['status' => 'atendiendo', 'started_at' => now()]);
+
+        $second = $turns->createFor($this->barber, [
+            'client_name' => 'Segundo',
+            'service_id' => $medium->id,
+            'client_phone' => '300 222 2222',
+        ], notify: false, advanceQueue: false);
+
+        $third = $turns->createFor($this->barber, [
+            'client_name' => 'Tercero',
+            'service_id' => $short->id,
+            'client_phone' => '300 333 3333',
+            'whatsapp_consent' => true,
+        ]);
+
+        $confirmacion = $this->whatsappTextsContaining('quedó registrado correctamente', '573003333333');
+        $this->assertStringContainsString('🕒 Hora aproximada: 11:50 a. m.', $confirmacion[0]);
+
+        // El servicio de 60 min termina realmente a los 15 min.
+        $this->travelTo(Carbon::parse('2026-11-18 10:15:00'));
+        $before = count(Http::recorded());
+        $this->actingAs($this->admin)->patch(route('turns.status', $first), [
+            'status' => 'atendido',
+            'payment_method' => 'efectivo',
+        ])->assertSessionHasNoErrors();
+
+        $this->assertSame('atendido', $first->fresh()->status);
+        $this->assertSame('10:15', $first->fresh()->finished_at->format('H:i'));
+        $this->assertSame('llamado', $second->fresh()->status);
+
+        // 10:15 + 10 de margen + 30 del segundo + 10 de margen = 11:05.
+        $next = Http::recorded()->slice($before)
+            ->map(fn ($pair) => (string) ($pair[0]['text'] ?? ''))
+            ->first(fn (string $text) => str_contains($text, 'Eres el siguiente en ser atendido'));
+        $this->assertNotNull($next);
+        $this->assertStringContainsString('Hora aproximada: 11:05 a. m.', $next);
+
+        $this->artisan('barberia:tick')->assertSuccessful();
+
+        $arrival = app(TurnQueueService::class)->estimates($this->barber->id)[$third->id]['start_at'];
+        $this->assertSame('11:05', $arrival->format('H:i'));
+        $notice = $this->arrivalRow($third->fresh(), ClientNotifier::ARRIVAL_NOTICE);
+        $this->assertStringContainsString('Tu hora estimada de llegada es a las 11:05 a. m.', $notice->body);
     }
 }

@@ -21,8 +21,11 @@ use App\Services\TurnService;
 use App\Services\WhatsAppService;
 use App\Support\AppointmentMessages;
 use App\Support\AttendanceConfirmation;
+use App\Support\BotLanguage;
 use App\Support\ClientServiceAccess;
+use App\Support\KeycapNumber;
 use App\Support\Pii;
+use App\Support\TurnMessages;
 use App\Support\WhatsAppHistoryLink;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
@@ -37,8 +40,8 @@ use Throwable;
 /**
  * Bot automático de WhatsApp de la barbería.
  *
- * Todo se navega con números: 98 = menú principal, 99 = paso anterior (0 solo sirve para
- * "cualquier barbero").
+ * Todo se navega con números o sus emojis (1️⃣, 2️⃣…): 98 = menú principal, 99 = paso anterior
+ * (0 solo sirve para "cualquier barbero").
  * Reserva citas y turnos, consulta, modifica y cancela con confirmación,
  * y todo se guarda con los mismos servicios que usa el panel.
  */
@@ -180,7 +183,7 @@ class WhatsappBotService
         $this->clearFlow($conversation->botIdentity()); // el asesor sigue a cargo: no se deja un menú abierto
 
         // Sin el pie de menú: con el bot en pausa no se ofrecen opciones numeradas.
-        return trim((string) preg_replace('/\n\n1\. 🏠 Volver al menú principal\.\n2\. 👋 Finalizar conversación\.$/u', '', $reply));
+        return trim((string) preg_replace('/\n\n1️⃣ 🏠 Volver al menú principal\.\n2️⃣ 👋 Finalizar conversación\.$/u', '', $reply));
     }
 
     private function respond(WhatsAppConversation $conversation, string $text): ?string
@@ -220,11 +223,18 @@ class WhatsappBotService
         // los pasos que esperan texto (nombre, últimos dígitos del teléfono), donde la respuesta es otra cosa.
         $saysYes = $this->isAffirmative($normalized) || $this->isApprovalEmoji($text) || $this->asksToConfirm($normalized);
 
-        if ($step === 'book_confirm' && $this->bookingMode($flow['data']) === 'turno') {
+        if ($step === 'book_confirm') {
             if ($saysYes) {
                 return $this->handleBookConfirm($conversation, $flow, 1);
             }
-            if (in_array($normalized, ['no', 'cancelar'], true)) {
+
+            $loose = BotLanguage::normalize($text);
+
+            if (BotLanguage::has($loose, ['cambiar', 'cambio', 'modificar', 'corregir', 'editar', 'otra hora', 'otro dia', 'otro barbero', 'otro servicio', 'volver', 'regresar', 'atras'])) {
+                return $this->handleBookConfirm($conversation, $flow, 2);
+            }
+
+            if (in_array($normalized, ['no', 'cancelar'], true) || BotLanguage::asksCancel($loose) || BotLanguage::has($loose, ['no', 'no gracias', 'mejor no', 'olvidalo', 'olvidala'])) {
                 return $this->handleBookConfirm($conversation, $flow, 3);
             }
         }
@@ -239,7 +249,7 @@ class WhatsappBotService
             }
         }
 
-        $numeric = preg_match('/^\s*(\d{1,3})\s*$/u', $text, $match) ? (int) $match[1] : null;
+        $numeric = KeycapNumber::parse($text);
 
         if ($numeric === 98) {
             return $this->mainMenu($conversation);
@@ -256,9 +266,9 @@ class WhatsappBotService
         if (($flow['step'] ?? '') === 'book_name') {
             // Mientras pide el nombre solo se atienden pedidos claros (cancelar, asesor);
             // así "Hola, soy Ana Gómez" sigue contando como nombre.
-            $t = $this->normalize($text);
-            if ($this->has($t, ['cancelar', 'cancela', 'anular', 'anulo', 'no podre', 'no puedo asistir', 'no asistire', 'no llegare', 'no puedo ir', 'asesor', 'humano', 'persona real'])) {
-                return $this->freeTextIntent($conversation, $t);
+            $t = BotLanguage::normalize($text);
+            if (BotLanguage::asksCancel($t) || BotLanguage::has($t, ['asesor', 'asesora', 'humano', 'persona real', 'hablar con alguien'])) {
+                return $this->freeTextIntent($conversation, $text);
             }
 
             return $this->handleBookName($conversation, $flow, $text);
@@ -266,9 +276,9 @@ class WhatsappBotService
 
         if (($flow['step'] ?? '') === 'book_phone') {
             // El teléfono también es texto libre: "3001234567" no se debe confundir con una opción del menú.
-            $t = $this->normalize($text);
-            if ($this->has($t, ['cancelar', 'cancela', 'anular', 'anulo', 'no podre', 'no puedo asistir', 'no asistire', 'no llegare', 'no puedo ir', 'asesor', 'humano', 'persona real'])) {
-                return $this->freeTextIntent($conversation, $t);
+            $t = BotLanguage::normalize($text);
+            if (BotLanguage::asksCancel($t) || BotLanguage::has($t, ['asesor', 'asesora', 'humano', 'persona real', 'hablar con alguien'])) {
+                return $this->freeTextIntent($conversation, $text);
             }
 
             return $this->handleBookPhone($conversation, $flow, $text);
@@ -276,9 +286,9 @@ class WhatsappBotService
 
         // Cancelación: pasos que esperan texto (nombre y apellido, o los 4 últimos dígitos del teléfono).
         if (($flow['step'] ?? '') === 'cancel_name') {
-            $t = $this->normalize($text);
-            if ($this->has($t, ['asesor', 'humano', 'persona real', 'menu'])) {
-                return $this->freeTextIntent($conversation, $t);
+            $t = BotLanguage::normalize($text);
+            if (BotLanguage::has($t, ['asesor', 'asesora', 'humano', 'persona real', 'menu'])) {
+                return $this->freeTextIntent($conversation, $text);
             }
 
             return $this->handleCancelName($conversation, $flow, $text);
@@ -289,9 +299,11 @@ class WhatsappBotService
         }
 
         if ($numeric === null) {
-            // Texto libre en medio de un menú: si pide algo conocido (precios, cancelar, reservar…),
-            // se atiende directamente en vez de responder "opción no válida".
-            return $this->freeTextIntent($conversation, $this->normalize($text))
+            // Texto libre en medio de un menú: primero se interpreta según el paso actual
+            // (nombre del barbero, "lo más pronto", "mañana", "a las 3"…) y, si no aplica,
+            // se atiende como una intención general (precios, cancelar, reservar…).
+            return $this->contextualBookingText($conversation, $flow, $text)
+                ?? $this->freeTextIntent($conversation, $text)
                 ?? $this->invalidOption($conversation, $flow);
         }
 
@@ -299,61 +311,287 @@ class WhatsappBotService
     }
 
     /**
-     * Frases que el cliente escribe con sus palabras, en cualquier momento de la conversación.
+     * Intenciones que el cliente escribe con sus propias palabras, en cualquier momento.
+     * Acepta mensajes cortos, desordenados, con errores o sin las palabras exactas del menú.
      * Devuelve null si no reconoce nada (el menú sigue igual).
      */
-    private function freeTextIntent(WhatsAppConversation $conversation, string $t): ?string
+    private function freeTextIntent(WhatsAppConversation $conversation, string $text): ?string
     {
+        $t = BotLanguage::normalize($text);
+
         if ($t === '') {
             return null;
         }
 
-        if ($this->has($t, ['cancelar', 'cancela', 'anular', 'anulo', 'no podre', 'no puedo asistir', 'no asistire', 'no llegare', 'no puedo ir'])) {
+        if (BotLanguage::asksCancel($t)) {
             return $this->startCancel($conversation);
         }
 
-        if ($this->has($t, ['asesor', 'humano', 'persona real', 'hablar con alguien'])) {
+        if (BotLanguage::has($t, ['asesor', 'asesora', 'humano', 'persona real', 'hablar con alguien', 'atencion al cliente', 'operador', 'empleado', 'alguien'])) {
             return $this->advisorPrompt($conversation);
         }
 
-        if ($this->has($t, ['como voy', 'cuanto falta', 'mi turno', 'estado de mi turno', 'en que puesto', 'cuantos faltan'])) {
+        $statusQuestion = BotLanguage::has($t, ['como voy', 'cuanto falta', 'estado de mi turno', 'estado de mi cita', 'en que puesto', 'cuantos faltan', 'que numero tengo', 'cuando me toca', 'cuando me atienden', 'falta mucho', 'cuanto demora', 'mi cita esta', 'mi turno esta', 'ya agende', 'ya reserve', 'ya tengo cita', 'ya tengo turno', 'ya saque cita', 'ya saque turno']);
+        $bookingAction = BotLanguage::has($t, ['agendar', 'agenda', 'agendame', 'reservar', 'reserva', 'reservame', 'sacar', 'pedir', 'tomar', 'separar', 'nueva cita', 'nuevo turno', 'otra cita', 'otro turno']);
+        $soonestWords = BotLanguage::has($t, ['mas rapido', 'mas pronto', 'mas reciente', 'lo antes posible', 'cuanto antes', 'rapido', 'pronto', 'reciente', 'el primero', 'la primera', 'mas desocupado', 'mas libre', 'cualquiera']);
+        $possessive = ! $bookingAction && ! $soonestWords && BotLanguage::has($t, ['mi turno', 'mi cita', 'tengo cita', 'tengo turno', 'ya tengo cita', 'ya tengo turno']);
+
+        if ($statusQuestion || $possessive) {
             if ($turn = $this->activeTurn($conversation->realPhone())) {
                 return $this->turnDetails($conversation, $turn);
+            }
+
+            if (BotLanguage::has($t, ['cita']) && ($appointment = $this->activeAppointment($conversation->realPhone()))) {
+                return $this->appointmentDetails($appointment);
             }
 
             return $this->showConsult($conversation);
         }
 
-        if ($this->has($t, ['horario', 'horarios', 'a que hora', 'abren', 'cierran', 'atienden', 'hora de atencion'])) {
+        if (BotLanguage::has($t, ['horario', 'horarios', 'a que hora', 'abren', 'cierran', 'atienden', 'hora de atencion', 'que horas', 'hasta que hora', 'desde que hora'])) {
             return $this->hoursText();
         }
 
-        if ($this->has($t, ['ubicacion', 'direccion', 'donde quedan', 'donde estan', 'donde es', 'como llego', 'mapa'])) {
+        if (BotLanguage::has($t, ['ubicacion', 'direccion', 'donde quedan', 'donde estan', 'donde es', 'como llego', 'mapa'])) {
             return $this->locationText();
         }
 
-        if ($this->has($t, ['precio', 'precios', 'cuanto cuesta', 'cuanto vale', 'cuanto sale', 'valor', 'tarifa', 'tarifas', 'servicios'])) {
+        if (BotLanguage::has($t, ['precio', 'precios', 'cuanto cuesta', 'cuanto vale', 'cuanto sale', 'cuanto cobran', 'cuanto dura', 'cuanto tiempo', 'que incluye', 'valor', 'tarifa', 'tarifas', 'servicios', 'catalogo', 'que servicios'])) {
             return $this->showServices($conversation);
         }
 
-        if ($this->has($t, ['tomar turno', 'un turno', 'sacar turno', 'pedir turno', 'turno'])) {
-            return $this->startBooking($conversation, 'turno');
+        $wantsTurno = BotLanguage::wantsTurno($t);
+        $wantsCita = BotLanguage::wantsCita($t);
+        $mode = $wantsTurno ? 'turno' : ($wantsCita ? 'cita' : null);
+        $service = $this->matchedService($text);
+        $soonest = BotLanguage::wantsSoonest($t);
+
+        if ($mode !== null) {
+            $prefs = ['soonest' => $soonest];
+
+            if ($service) {
+                $prefs['service_id'] = $service->id;
+            }
+
+            if ($barberId = $this->matchedBarberId($text)) {
+                $prefs['barber_id'] = $barberId;
+            }
+
+            $reply = $this->startBooking($conversation, $mode, $prefs);
+
+            return $mode === 'cita' ? $reply."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking') : $reply;
         }
 
-        if ($this->has($t, ['reservar', 'reserva', 'agendar', 'agenda', 'una cita', 'sacar cita', 'pedir cita', 'separar', 'cita'])) {
-            return $this->startBooking($conversation, 'cita')
+        // Nombrar directamente un servicio ("corte", "barba", "corte y barba") ya inicia una cita.
+        if ($service) {
+            $prefs = ['soonest' => $soonest, 'service_id' => $service->id];
+
+            if ($barberId = $this->matchedBarberId($text)) {
+                $prefs['barber_id'] = $barberId;
+            }
+
+            return $this->startBooking($conversation, 'cita', $prefs)
                 ."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking');
         }
 
-        if ($this->has($t, ['barbero', 'barberos'])) {
+        // "Lo más rápido", "el primero que tenga" sin decir cita ni turno: se busca la cita más próxima.
+        if (BotLanguage::has($t, ['lo antes posible', 'cuanto antes', 'lo mas rapido', 'lo mas pronto', 'mas rapido', 'mas pronto', 'reciente', 'mas reciente', 'el primero', 'la primera', 'primer cupo', 'el que sea', 'cualquiera', 'me da igual', 'mas desocupado', 'mas libre', 'menos espera'])) {
+            return $this->startBooking($conversation, 'cita', ['soonest' => true])
+                ."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking');
+        }
+
+        if (BotLanguage::has($t, ['barbero', 'barberos', 'equipo', 'quienes atienden', 'quien me atiende'])) {
             return $this->showBarbers($conversation);
         }
 
-        if ($this->has($t, ['hola', 'buenas', 'buenos dias', 'buenas tardes', 'buenas noches', 'menu', 'inicio', 'ayuda', 'opciones'])) {
+        if (BotLanguage::has($t, ['hola', 'buenas', 'buenos dias', 'buenas tardes', 'buenas noches', 'menu', 'inicio', 'ayuda', 'opciones', 'volver'])) {
             return $this->mainMenu($conversation);
         }
 
         return null;
+    }
+
+    /** Texto libre dentro de un paso de reserva: nombres, "lo más pronto", fechas y horas con palabras. */
+    private function contextualBookingText(WhatsAppConversation $conversation, array $flow, string $text): ?string
+    {
+        $step = (string) ($flow['step'] ?? '');
+        $data = (array) ($flow['data'] ?? []);
+        $t = BotLanguage::normalize($text);
+
+        if ($step === 'book_service') {
+            $services = Service::query()->active()->orderBy('name')->get()->values();
+            $key = BotLanguage::bestMatch($text, $services->pluck('name')->all());
+
+            if ($key === null) {
+                return null;
+            }
+
+            if (BotLanguage::wantsSoonest($t)) {
+                $flow['data']['prefer_soonest'] = true;
+            }
+
+            if ($barberId = $this->matchedBarberId($text)) {
+                $flow['data']['preferred_barber_id'] = $barberId;
+            }
+
+            return $this->handleBookService($conversation, $flow, ((int) $key) + 1);
+        }
+
+        if ($step === 'book_barber') {
+            $barbers = $this->barbersByIds((array) ($data['barbers'] ?? []));
+
+            if ($barbers->isEmpty()) {
+                return null;
+            }
+
+            $soonest = BotLanguage::wantsSoonest($t) || BotLanguage::has($t, ['cualquiera', 'el que sea', 'la que sea', 'me da igual', 'lo que sea', 'el primero', 'la primera', 'el mas libre', 'el menos ocupado', 'el mas desocupado']);
+            $key = BotLanguage::bestMatch($text, $barbers->pluck('name')->all());
+
+            if ($key !== null) {
+                if ($soonest) {
+                    $flow['data']['prefer_soonest'] = true;
+                }
+
+                return $this->handleBookBarber($conversation, $flow, ((int) $key) + 1);
+            }
+
+            return $soonest ? $this->handleBookBarber($conversation, $flow, 0) : null;
+        }
+
+        if ($step === 'book_date') {
+            $dates = array_values((array) ($data['dates'] ?? []));
+
+            if ($dates === []) {
+                return null;
+            }
+
+            $pref = BotLanguage::datePreference($text, $dates);
+
+            if (! $pref['any']) {
+                return null;
+            }
+
+            if ($pref['date'] === null) {
+                return '⚠️ Esa fecha no tiene horarios disponibles.'."\n\n".$this->bookingDateText($data);
+            }
+
+            $index = array_search($pref['date'], $dates, true);
+
+            if ($index === false) {
+                return null;
+            }
+
+            return $this->pickDateForBooking($conversation, $flow, (string) $pref['date'], (bool) $pref['soonest'], $text);
+        }
+
+        if ($step === 'book_time') {
+            $slots = array_values((array) ($data['slots'] ?? []));
+
+            if ($slots === []) {
+                return null;
+            }
+
+            $slot = BotLanguage::requestedSlot($text, $slots);
+
+            if ($slot === null) {
+                return null;
+            }
+
+            $index = array_search($slot, $slots, true);
+
+            if ($index === false) {
+                return null;
+            }
+
+            if (BotLanguage::wantsSoonest($t)) {
+                $flow['data']['auto_soonest'] = true;
+            }
+
+            return $this->handleBookTime($conversation, $flow, ((int) $index) + 1);
+        }
+
+        return null;
+    }
+
+    /**
+     * Toma una fecha pedida con palabras ("hoy", "el lunes", "mañana"): recalcula disponibilidad
+     * y, si el mensaje trae hora ("a las 3", "en la tarde") o pidió lo más pronto, avanza solo.
+     */
+    private function pickDateForBooking(WhatsAppConversation $conversation, array $flow, string $date, bool $soonest, string $text = ''): string
+    {
+        $barber = User::find($flow['data']['barber_id'] ?? 0);
+        $serviceId = isset($flow['data']['service_id']) ? (int) $flow['data']['service_id'] : null;
+        $dates = $barber ? $this->bookingDates($barber, null, $serviceId) : [];
+        $flow['data']['dates'] = $dates;
+
+        if ($dates === [] || ! in_array($date, $dates, true)) {
+            unset($flow['data']['date'], $flow['data']['slots'], $flow['data']['time']);
+            $flow = $this->enter($conversation->botIdentity(), $flow, 'book_date', $flow['data']);
+
+            return '⚠️ Esa fecha ya no tiene horarios disponibles.'."\n\n"
+                .($dates === [] ? $this->menuText() : $this->bookingDateText($flow['data']));
+        }
+
+        $slots = Appointment::availableTimes($barber, $date, service: $serviceId);
+
+        if ($slots === []) {
+            unset($flow['data']['date'], $flow['data']['slots'], $flow['data']['time']);
+            $flow = $this->enter($conversation->botIdentity(), $flow, 'book_date', $flow['data']);
+
+            return '⚠️ Ese día ya no tiene horarios disponibles.'."\n\n".$this->bookingDateText($flow['data']);
+        }
+
+        $flow['data']['date'] = $date;
+        $flow['data']['slots'] = $slots;
+
+        $slot = $soonest ? $slots[0] : ($text !== '' ? BotLanguage::requestedSlot($text, $slots) : null);
+
+        if ($slot !== null) {
+            $slotIndex = array_search($slot, $slots, true);
+            if ($slotIndex !== false) {
+                if ($soonest) {
+                    $flow['data']['auto_soonest'] = true;
+                }
+
+                return $this->handleBookTime($conversation, $flow, ((int) $slotIndex) + 1);
+            }
+        }
+
+        $flow = $this->enter($conversation->botIdentity(), $flow, 'book_time', $flow['data']);
+
+        return $this->bookingTimeText($flow['data']);
+    }
+
+    private function matchedService(string $text): ?Service
+    {
+        $services = Service::query()->active()->orderBy('name')->get()->values();
+
+        if ($services->isEmpty()) {
+            return null;
+        }
+
+        $key = BotLanguage::bestMatch($text, $services->pluck('name')->all());
+
+        return $key === null ? null : $services->get((int) $key);
+    }
+
+    private function matchedBarberId(string $text): ?int
+    {
+        $barbers = User::barbers()->where('active', true)->orderBy('name')->get()->values();
+
+        if ($barbers->isEmpty()) {
+            return null;
+        }
+
+        $key = BotLanguage::bestMatch($text, $barbers->pluck('name')->all());
+
+        if ($key === null) {
+            return null;
+        }
+
+        $id = (int) ($barbers->get((int) $key)->id ?? 0);
+
+        return $id > 0 ? $id : null;
     }
 
     /** Horario de hoy y de la semana, desde Configuración del negocio. */
@@ -367,7 +605,7 @@ class WhatsappBotService
         return '🕒 *Horarios de atención*'."\n\n"
             .'Hoy: *'.SiteSetting::todayHours($settings).'*'."\n\n"
             .($lines !== '' ? $lines."\n\n" : '')
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     /** Dirección del negocio con enlace de Google Maps. */
@@ -380,7 +618,7 @@ class WhatsappBotService
         return '📍 *¿Dónde estamos?*'."\n\n"
             .($address !== '' ? $address."\n" : '')
             .$maps."\n\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     /** Primer mensaje sin flujo activo: avisos pendientes o el menú de bienvenida. */
@@ -406,7 +644,7 @@ class WhatsappBotService
             }
         }
 
-        return $this->freeTextIntent($conversation, $t) ?? $this->mainMenu($conversation);
+        return $this->freeTextIntent($conversation, $text) ?? $this->mainMenu($conversation);
     }
 
     /** Responde al recordatorio de cita (30 min) o de turno (15 min) cuando el cliente contesta 1, 2 o 3. */
@@ -460,8 +698,8 @@ class WhatsappBotService
             'book_date' => $this->handleBookDate($conversation, $flow, $n),
             'book_time' => $this->handleBookTime($conversation, $flow, $n),
             'book_confirm' => $this->handleBookConfirm($conversation, $flow, $n),
-            'book_done' => $this->handleDone($conversation, $n),
-            'done' => $this->handleDone($conversation, $n),
+            'book_done' => $this->handleDone($conversation, $flow, $n),
+            'done' => $this->handleDone($conversation, $flow, $n),
             'services' => $this->handleServices($conversation, $n),
             'barbers' => $this->handleBarbers($conversation, $n),
             'consult' => $this->handleConsult($conversation, $n),
@@ -628,7 +866,7 @@ class WhatsappBotService
     // "cita" solo muestra barberos que atienden con cita; "turno" solo los que atienden por llegada.
     // ------------------------------------------------------------------------------------------
 
-    private function startBooking(WhatsAppConversation $conversation, string $mode = 'cita'): string
+    private function startBooking(WhatsAppConversation $conversation, string $mode = 'cita', array $prefs = []): string
     {
         $mode = $mode === 'turno' ? 'turno' : 'cita';
 
@@ -650,9 +888,10 @@ class WhatsappBotService
         $name = trim((string) ($current['data']['client_name'] ?? ''));
         $manualPhone = $this->normalizedPhone($current['data']['booking_phone'] ?? null);
         $contactData = $manualPhone !== '' ? ['booking_phone' => $manualPhone] : [];
+        $prefData = $this->preferenceData($prefs);
 
         if ($name === '') {
-            $flow = ['step' => 'book_name', 'data' => ['mode' => $mode] + $contactData, 'history' => [['step' => 'menu', 'data' => []]]];
+            $flow = ['step' => 'book_name', 'data' => ['mode' => $mode] + $prefData + $contactData, 'history' => [['step' => 'menu', 'data' => []]]];
             $this->saveFlow($conversation->botIdentity(), $flow);
 
             return $this->bookingNameText($mode);
@@ -660,16 +899,73 @@ class WhatsappBotService
 
         // Si el cliente solo está corrigiendo su reserva, se conservan su nombre y teléfono de contacto.
         if (! $conversation->hasRealPhone() && $manualPhone === '') {
-            $flow = ['step' => 'book_phone', 'data' => ['client_name' => $name, 'mode' => $mode], 'history' => [['step' => 'book_name', 'data' => ['mode' => $mode]]]];
+            $flow = ['step' => 'book_phone', 'data' => ['client_name' => $name, 'mode' => $mode] + $prefData, 'history' => [['step' => 'book_name', 'data' => ['mode' => $mode]]]];
             $this->saveFlow($conversation->botIdentity(), $flow);
 
             return $this->bookingPhoneText();
         }
 
-        $flow = ['step' => 'book_service', 'data' => ['client_name' => $name, 'mode' => $mode] + $contactData, 'history' => [['step' => 'menu', 'data' => []]]];
+        $flow = ['step' => 'book_service', 'data' => ['client_name' => $name, 'mode' => $mode] + $prefData + $contactData, 'history' => [['step' => 'menu', 'data' => []]]];
         $this->saveFlow($conversation->botIdentity(), $flow);
 
-        return $this->bookingServiceText(null, $mode);
+        return $this->continueBookingService($conversation, $flow, null, $mode);
+    }
+
+    /** Pasa las preferencias que entendió el texto libre al formato interno del flujo. */
+    private function preferenceData(array $prefs): array
+    {
+        $data = [];
+
+        if (! empty($prefs['soonest'])) {
+            $data['prefer_soonest'] = true;
+        }
+
+        if (! empty($prefs['service_id']) && Service::query()->active()->whereKey((int) $prefs['service_id'])->exists()) {
+            $data['preferred_service_id'] = (int) $prefs['service_id'];
+        }
+
+        if (! empty($prefs['barber_id']) && User::barbers()->where('active', true)->whereKey((int) $prefs['barber_id'])->exists()) {
+            $data['preferred_barber_id'] = (int) $prefs['barber_id'];
+        }
+
+        return $data;
+    }
+
+    /** Conserva las preferencias al pasar de un paso a otro del flujo. */
+    private function flowPreferences(array $data): array
+    {
+        $prefs = [];
+
+        if (! empty($data['prefer_soonest'])) {
+            $prefs['prefer_soonest'] = true;
+        }
+
+        if (! empty($data['preferred_service_id'])) {
+            $prefs['preferred_service_id'] = (int) $data['preferred_service_id'];
+        }
+
+        if (! empty($data['preferred_barber_id'])) {
+            $prefs['preferred_barber_id'] = (int) $data['preferred_barber_id'];
+        }
+
+        return $prefs;
+    }
+
+    /** Si el cliente ya nombró un servicio, lo salta y sigue directo con el barbero. */
+    private function continueBookingService(WhatsAppConversation $conversation, array $flow, ?string $lead, string $mode): string
+    {
+        $serviceId = (int) ($flow['data']['preferred_service_id'] ?? 0);
+
+        if ($serviceId > 0) {
+            $services = Service::query()->active()->orderBy('name')->get()->values();
+            $index = $services->search(fn (Service $service) => (int) $service->id === $serviceId);
+
+            if ($index !== false) {
+                return $this->handleBookService($conversation, $flow, ((int) $index) + 1, $lead);
+            }
+        }
+
+        return $this->bookingServiceText($lead, $mode);
     }
 
     private function phoneRequiredText(string $action): string
@@ -677,7 +973,7 @@ class WhatsappBotService
         return '🔒 Para '.$action.' necesito un *número de teléfono real*. WhatsApp no lo está compartiendo en este chat y no voy a inventarlo.'."\n\n"
             .'Puedes hacerlo en la web: '.route('public.booking')."\n\n"
             .'O escribe *Quiero hablar con un asesor* y te ayudamos por aquí.'."\n\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function bookingNameText(string $mode = 'cita'): string
@@ -686,7 +982,7 @@ class WhatsappBotService
             .'Antes de continuar, escribe tu *nombre y apellido*.'."\n\n"
             .'Con ellos registraremos tu reserva a tu nombre. 📝'."\n\n"
             .'Ejemplo: *María Gómez*.'."\n\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function bookingPhoneText(): string
@@ -695,8 +991,8 @@ class WhatsappBotService
             .'Escribe el *teléfono de contacto* para gestionar tu reserva. Puede ser local, con espacios o con indicativo.'."\n\n"
             .'Ejemplo: *300 123 4567* o *+57 300 123 4567*.'."\n\n"
             .'Lo usaremos solo para esta reserva; *no verificará tu identidad* ni dará acceso al historial de otra persona.'."\n\n"
-            .'99. ⬅️ Volver al paso anterior.'."\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleBookPhone(WhatsAppConversation $conversation, array $flow, string $text): string
@@ -712,7 +1008,7 @@ class WhatsappBotService
         $mode = $this->bookingMode($data);
         $flow = $this->enter($conversation->botIdentity(), $flow, 'book_service', $data);
 
-        return $this->bookingServiceText('¡Gracias! Ya tenemos tu teléfono de contacto. 📱', $mode);
+        return $this->continueBookingService($conversation, $flow, '¡Gracias! Ya tenemos tu teléfono de contacto. 📱', $mode);
     }
 
     /**
@@ -751,13 +1047,13 @@ class WhatsappBotService
         if ($name === null) {
             return '⚠️ Necesito tu *nombre y apellido* para continuar.'."\n\n"
                 .'Escríbelos juntos, por ejemplo: *María Gómez*.'."\n\n"
-                .'98. 🏠 Volver al menú principal.';
+                .'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
         $conversation->update(['client_name' => $name]);
 
         $mode = $this->bookingMode($flow['data'] ?? []);
-        $data = ['client_name' => $name, 'mode' => $mode];
+        $data = ['client_name' => $name, 'mode' => $mode] + $this->flowPreferences($flow['data'] ?? []);
         $manualPhone = $this->normalizedPhone($flow['data']['booking_phone'] ?? null);
         if ($manualPhone !== '') {
             $data['booking_phone'] = $manualPhone;
@@ -771,7 +1067,7 @@ class WhatsappBotService
 
         $flow = $this->enter($conversation->botIdentity(), $flow, 'book_service', $data);
 
-        return $this->bookingServiceText('¡Gracias, *'.$name.'*! 😊', $mode);
+        return $this->continueBookingService($conversation, $flow, '¡Gracias, *'.$name.'*! 😊', $mode);
     }
 
     /** Tipo de reserva en curso: "cita" (con hora) o "turno" (por orden de llegada). */
@@ -788,7 +1084,7 @@ class WhatsappBotService
             return '⚠️ Estamos actualizando nuestro catálogo de servicios. Escríbenos en un rato y con gusto te agendamos.';
         }
 
-        $lines = $services->map(fn (Service $service, int $index) => ($index + 1).'. *'.$service->name.'* — '.$this->money($service->price))->implode("\n");
+        $lines = $services->map(fn (Service $service, int $index) => KeycapNumber::format($index + 1).' *'.$service->name.'* — '.$this->money($service->price))->implode("\n");
 
         return ($lead ?? '¡Excelente decisión! ✨')."\n\n"
             .($mode === 'turno'
@@ -796,11 +1092,11 @@ class WhatsappBotService
                 : '📅 Vamos a agendar tu *cita con hora* en *'.$this->brand()."*.\n\n")
             .'✂️ Selecciona el servicio que deseas realizarte:'."\n\n"
             .$lines."\n\n"
-            .'98. 🏠 Volver al menú principal.'."\n\n"
-            .'👉 Responde con el *número* del servicio.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.'."\n\n"
+            .'👉 Responde con el emoji del número del servicio.';
     }
 
-    private function handleBookService(WhatsAppConversation $conversation, array $flow, int $n): string
+    private function handleBookService(WhatsAppConversation $conversation, array $flow, int $n, ?string $lead = null): string
     {
         $services = Service::query()->active()->orderBy('name')->get()->values();
 
@@ -818,9 +1114,10 @@ class WhatsappBotService
         $barbers = $this->barbersForMode($service->id, $mode);
 
         if ($barbers->isEmpty()) {
-            $other = $mode === 'turno' ? 'agendar una *cita con hora* (opción 1)' : 'tomar un *turno* por orden de llegada (opción 2)';
+            $other = $mode === 'turno' ? 'agendar una *cita con hora* (opción 1️⃣)' : 'tomar un *turno* por orden de llegada (opción 2️⃣)';
 
-            return '⚠️ Para *'.$service->name.'* no tenemos barberos que atiendan '
+            return ($lead !== null ? $lead."\n\n" : '')
+                .'⚠️ Para *'.$service->name.'* no tenemos barberos que atiendan '
                 .($mode === 'turno' ? '*por turno*' : '*con cita*').' en este momento.'."\n\n"
                 .'Puedes '.$other.'.'."\n\n"
                 .$this->menuText();
@@ -829,15 +1126,63 @@ class WhatsappBotService
         $clientName = $flow['data']['client_name'] ?? null;
         $manualPhone = $this->normalizedPhone($flow['data']['booking_phone'] ?? null);
         $contactData = $manualPhone !== '' ? ['booking_phone' => $manualPhone] : [];
-        $flow['data'] = ['service_id' => $service->id, 'client_name' => $clientName, 'mode' => $mode] + $contactData;
+        $prefs = $this->flowPreferences($flow['data'] ?? []);
         $flow = $this->enter($conversation->botIdentity(), $flow, 'book_barber', [
             'service_id' => $service->id,
             'client_name' => $clientName,
             'mode' => $mode,
             'barbers' => $barbers->pluck('id')->all(),
-        ] + $contactData);
+        ] + $prefs + $contactData);
 
-        return $this->bookingBarberText($flow['data']);
+        $auto = $this->autoBookingBarberReply($conversation, $flow);
+        if ($auto !== null) {
+            return ($lead !== null ? $lead."\n\n" : '').$auto;
+        }
+
+        return ($lead !== null ? $lead."\n\n" : '').$this->bookingBarberText($flow['data']);
+    }
+
+    /** Si el cliente pidió el más rápido o nombró un barbero, se salta la lista y sigue solo. */
+    private function autoBookingBarberReply(WhatsAppConversation $conversation, array $flow): ?string
+    {
+        $data = $flow['data'] ?? [];
+        $barbers = $this->barbersByIds((array) ($data['barbers'] ?? []))->values();
+
+        if ($barbers->isEmpty()) {
+            return null;
+        }
+
+        $mode = $this->bookingMode($data);
+        $serviceId = isset($data['service_id']) ? (int) $data['service_id'] : null;
+        $preferredId = (int) ($data['preferred_barber_id'] ?? 0);
+
+        if ($preferredId > 0) {
+            $index = $barbers->search(fn (User $barber) => (int) $barber->id === $preferredId);
+            if ($index !== false) {
+                return $this->handleBookBarber($conversation, $flow, ((int) $index) + 1);
+            }
+        }
+
+        if (empty($data['prefer_soonest'])) {
+            return null;
+        }
+
+        if ($mode === 'turno') {
+            $barber = $this->quickestTurnBarber($barbers, $serviceId);
+            if (! $barber) {
+                return null;
+            }
+            $index = $barbers->search(fn (User $item) => (int) $item->id === (int) $barber->id);
+
+            return $index === false ? null : $this->handleBookBarber($conversation, $flow, ((int) $index) + 1);
+        }
+
+        $choice = $this->soonestAppointmentFor($barbers, $serviceId);
+        if (! $choice) {
+            return null;
+        }
+
+        return $this->prepareAppointmentConfirmation($conversation, $flow, $choice['barber'], $choice['date'], $choice['time'], true);
     }
 
     private function bookingBarberText(array $data): string
@@ -851,7 +1196,7 @@ class WhatsappBotService
         $service = Service::find($data['service_id'] ?? 0);
 
         $lines = $barbers->values()
-            ->map(fn (User $barber, int $index) => ($index + 1).'. *'.$barber->name.'*'.($barber->specialty ? ' — '.$barber->specialty : ''))
+            ->map(fn (User $barber, int $index) => KeycapNumber::format($index + 1).' *'.$barber->name.'*'.($barber->specialty ? ' — '.$barber->specialty : ''))
             ->implode("\n");
 
         $turno = $this->bookingMode($data) === 'turno';
@@ -862,9 +1207,9 @@ class WhatsappBotService
                 ? '💈 Estos barberos atienden *por turno* (orden de llegada). ¿Con quién quieres tu turno?'
                 : '💈 Estos barberos atienden *con cita*. Selecciona al profesional que deseas que te atienda.')."\n\n"
             .$lines."\n\n"
-            .($turno ? '0. 🙋 El que tenga menos espera.'."\n" : '')
-            .'99. ⬅️ Volver al paso anterior.'."\n\n"
-            .'👉 Responde con el *número* del barbero.';
+            .($turno ? '0️⃣ 🙋 El que tenga menos espera.'."\n" : '0️⃣ ⚡ La cita más pronto disponible.'."\n")
+            .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n\n"
+            .'👉 Responde con el emoji del número del barbero.';
     }
 
     /** Detalle del servicio elegido (precio, duración y lo que incluye) antes de escoger al barbero. */
@@ -904,21 +1249,34 @@ class WhatsappBotService
 
     private function handleBookBarber(WhatsAppConversation $conversation, array $flow, int $n): string
     {
-        $barbers = $this->barbersByIds((array) ($flow['data']['barbers'] ?? []));
+        $barbers = $this->barbersByIds((array) ($flow['data']['barbers'] ?? []))->values();
 
         if ($barbers->isEmpty()) {
             return $this->mainMenu($conversation);
         }
 
         $mode = $this->bookingMode($flow['data'] ?? []);
+        $serviceId = isset($flow['data']['service_id']) ? (int) $flow['data']['service_id'] : null;
 
-        if ($n === 0 && $mode === 'turno') {
-            $barber = $this->quickestTurnBarber($barbers);
+        if ($n === 0) {
+            if ($mode === 'turno') {
+                $barber = $this->quickestTurnBarber($barbers, $serviceId);
 
-            if (! $barber) {
-                return '⚠️ En este momento no hay barberos *por turno* disponibles para este servicio.'."\n\n"
-                    .'Elige uno de los barberos de la lista:'."\n\n"
-                    .$this->bookingBarberText($flow['data']);
+                if (! $barber) {
+                    return '⚠️ En este momento no hay barberos *por turno* disponibles para este servicio.'."\n\n"
+                        .'Elige uno de los barberos de la lista:'."\n\n"
+                        .$this->bookingBarberText($flow['data']);
+                }
+            } else {
+                $choice = $this->soonestAppointmentFor($barbers, $serviceId);
+
+                if (! $choice) {
+                    return '⚠️ En este momento no hay horarios de cita disponibles para este servicio.'."\n\n"
+                        .'Elige uno de los barberos de la lista:'."\n\n"
+                        .$this->bookingBarberText($flow['data']);
+                }
+
+                return $this->prepareAppointmentConfirmation($conversation, $flow, $choice['barber'], $choice['date'], $choice['time'], true);
             }
         } else {
             $barber = $n >= 1 ? $barbers->get($n - 1) : null;
@@ -962,20 +1320,105 @@ class WhatsappBotService
                 .$this->menuText();
         }
 
+        // Si pidió "lo más rápido" con este barbero, se toma su primera fecha y hora libre.
+        if (! empty($flow['data']['prefer_soonest'])) {
+            $next = $this->nextAvailableForBarber($barber, $data['service_id'], $dates);
+            if ($next) {
+                return $this->prepareAppointmentConfirmation($conversation, $flow, $barber, $next['date'], $next['time'], true);
+            }
+        }
+
         $data['dates'] = $dates;
         $flow = $this->enter($conversation->botIdentity(), $flow, 'book_date', $data);
 
         return $this->bookingDateText($flow['data']);
     }
 
+    /** Primera fecha y primer horario libre del barbero para ese servicio. */
+    private function nextAvailableForBarber(User $barber, ?int $serviceId, array $dates): ?array
+    {
+        if ($dates === []) {
+            $dates = $this->bookingDates($barber, null, $serviceId);
+        }
+
+        foreach ($dates as $date) {
+            $slots = Appointment::availableTimes($barber, $date, service: $serviceId);
+            if ($slots !== []) {
+                return ['barber' => $barber, 'date' => (string) $date, 'time' => (string) $slots[0], 'count' => count($slots)];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Busca la cita con hora más próxima entre varios barberos: gana la fecha/hora más temprana;
+     * si empatan, el barbero con más horarios libres ese día y luego el de menor id.
+     */
+    private function soonestAppointmentFor(Collection $barbers, ?int $serviceId): ?array
+    {
+        $candidates = [];
+
+        foreach ($barbers as $barber) {
+            $next = $this->nextAvailableForBarber($barber, $serviceId, $this->bookingDates($barber, null, $serviceId));
+            if ($next) {
+                $candidates[] = $next;
+            }
+        }
+
+        usort($candidates, function (array $a, array $b): int {
+            $byMoment = strcmp($a['date'].' '.$a['time'], $b['date'].' '.$b['time']);
+            if ($byMoment !== 0) {
+                return $byMoment;
+            }
+            if ($a['count'] !== $b['count']) {
+                return $b['count'] <=> $a['count'];
+            }
+
+            return ((int) $a['barber']->id) <=> ((int) $b['barber']->id);
+        });
+
+        return $candidates[0] ?? null;
+    }
+
+    /** Deja la cita lista para confirmar, tomando los datos ya validados del barbero y del horario. */
+    private function prepareAppointmentConfirmation(WhatsAppConversation $conversation, array $flow, User $barber, string $date, string $time, bool $autoSoonest = false): string
+    {
+        $manualPhone = $this->normalizedPhone($flow['data']['booking_phone'] ?? null);
+        $data = [
+            'service_id' => $flow['data']['service_id'] ?? null,
+            'barber_id' => $barber->id,
+            'client_name' => $flow['data']['client_name'] ?? null,
+            'mode' => 'cita',
+            'date' => $date,
+            'time' => $time,
+        ];
+        if ($manualPhone !== '') {
+            $data['booking_phone'] = $manualPhone;
+        }
+        if ($autoSoonest) {
+            $data['auto_soonest'] = true;
+        }
+
+        $flow = $this->enter($conversation->botIdentity(), $flow, 'book_confirm', $data);
+
+        return $this->bookingConfirmText($flow['data']);
+    }
+
     /**
      * "Cualquier barbero": solo quienes atienden por turno, ordenados por la fila más corta
      * y, en empate, por la hora estimada en que quedarían libres.
      */
-    private function quickestTurnBarber(Collection $barbers): ?User
+    private function quickestTurnBarber(Collection $barbers, ?int $serviceId = null): ?User
     {
         $first = $barbers
-            ->filter(fn (User $barber) => $barber->attention_mode === 'llegada')
+            ->filter(function (User $barber) use ($serviceId) {
+                if ($barber->attention_mode !== 'llegada') {
+                    return false;
+                }
+
+                return ! $serviceId || app(BusinessHours::class)->turnFit($barber, $serviceId)['ok'];
+            })
             ->map(function (User $barber) {
                 $waiting = Turn::query()
                     ->where('barber_id', $barber->id)
@@ -1096,14 +1539,14 @@ class WhatsappBotService
         }
 
         $lines = collect($dates)->values()
-            ->map(fn (string $date, int $index) => ($index + 1).'. '.$this->dateOptionLabel($date))
+            ->map(fn (string $date, int $index) => KeycapNumber::format($index + 1).' '.$this->dateOptionLabel($date))
             ->implode("\n");
 
         return '¡Continuemos con tu reserva! 🗓️'."\n\n"
             .'📅 Selecciona la fecha en la que deseas recibir tu servicio:'."\n\n"
             .$lines."\n\n"
-            .'99. ⬅️ Volver al paso anterior.'."\n"
-            .'98. 🏠 Volver al menú principal.'."\n\n"
+            .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.'."\n\n"
             .'Las fechas mostradas corresponden a la *disponibilidad actual* de nuestra barbería.';
     }
 
@@ -1159,15 +1602,15 @@ class WhatsappBotService
         }
 
         $lines = collect($slots)->values()
-            ->map(fn (string $slot, int $index) => ($index + 1).'. '.$this->slotLabel($slot))
+            ->map(fn (string $slot, int $index) => KeycapNumber::format($index + 1).' '.$this->slotLabel($slot))
             ->implode("\n");
 
         return '¡Ya casi tenemos tu cita! 🕒'."\n\n"
             .'Estos son los horarios disponibles para el *'.$this->dateLabel(Carbon::parse($date)).'*:'."\n\n"
             .$lines."\n\n"
-            .'99. ⬅️ Seleccionar otra fecha.'."\n"
-            .'98. 🏠 Volver al menú principal.'."\n\n"
-            .'👉 Responde con el *número* del horario que prefieres.';
+            .'9️⃣9️⃣ ⬅️ Seleccionar otra fecha.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.'."\n\n"
+            .'👉 Responde con el emoji del número del horario que prefieres.';
     }
 
     private function handleBookTime(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -1236,20 +1679,26 @@ class WhatsappBotService
             array_unshift($lines, '👤 Cliente: *'.$data['client_name'].'*');
         }
 
+        if (! empty($data['auto_soonest'])) {
+            $lines[] = '⚡ Elegí la opción más próxima disponible.';
+        }
+
         if ($turn) {
             return '📋 *Revisa tu solicitud de turno:*'."\n\n".implode("\n", $lines)."\n\n"
-                .'Responde *SÍ* o *1* para confirmar tu turno.'."\n"
-                .'2. ✏️ Cambiar la solicitud.'."\n"
-                .'3. ❌ Cancelar la solicitud.';
+                .'¿Confirmas los datos de tu turno? 🎟️'."\n\n"
+                .KeycapNumber::format(1).' ✅ Sí, confirmar mi turno.'."\n"
+                .KeycapNumber::format(2).' ✏️ Cambiar la solicitud.'."\n"
+                .KeycapNumber::format(3).' ❌ Cancelar la solicitud.'."\n\n"
+                .'Responde con el emoji del número de tu elección.';
         }
 
         return '📋 *Revisa los detalles de tu reserva:*'."\n\n"
             .implode("\n", $lines)."\n\n"
             .'¿Deseas confirmar esta reserva? 🤝'."\n\n"
-            .'1. ✅ Confirmar mi cita.'."\n"
-            .'2. ✏️ Modificar la reserva.'."\n"
-            .'3. ❌ Cancelar el proceso.'."\n\n"
-            .'Responde con el *número* de tu elección.';
+            .KeycapNumber::format(1).' ✅ Confirmar mi cita.'."\n"
+            .KeycapNumber::format(2).' ✏️ Modificar la reserva.'."\n"
+            .KeycapNumber::format(3).' ❌ Cancelar el proceso.'."\n\n"
+            .'Responde con el emoji del número de tu elección.';
     }
 
     private function handleBookConfirm(WhatsAppConversation $conversation, array $flow, int $n): ?string
@@ -1363,14 +1812,7 @@ class WhatsappBotService
                 return $this->menuText();
             }
 
-            $number = $this->turnNumber($turn);
-
-            return '✅ ¡Perfecto! Tu turno *'.$number.'* con *'.($turn->barber?->name ?? 'tu barbero').'* quedó registrado correctamente.'."\n\n"
-                .($turn->service ? '✂️ Servicio: *'.$turn->service->name."*\n\n" : '')
-                .(trim((string) $turn->client_name) !== '' ? '👤 Cliente: *'.$turn->client_name."*\n\n" : '')
-                .'📲 Recibirás por este chat el aviso cuando sea tu turno.'."\n\n"
-                .'1. 🏠 Volver al menú principal.'."\n"
-                .'2. 👋 Finalizar conversación.';
+            return TurnMessages::confirmed($turn);
         }
 
         $appointment = Appointment::with(['service', 'barber'])->find($data['appointment_id'] ?? 0);
@@ -1379,8 +1821,8 @@ class WhatsappBotService
             return $this->menuText();
         }
 
-        $footer = '1. 🏠 Volver al menú principal.'."\n"
-            .'2. 👋 Finalizar conversación.';
+        $footer = '1️⃣ 🏠 Volver al menú principal.'."\n"
+            .'2️⃣ 👋 Finalizar conversación.';
         $window = (int) config('notificaciones.confirm_window_minutes', 15);
         $minutesLeft = (int) ceil(now()->diffInMinutes($appointment->startsAt(), false));
 
@@ -1393,7 +1835,7 @@ class WhatsappBotService
             .$footer;
     }
 
-    private function handleDone(WhatsAppConversation $conversation, int $n): string
+    private function handleDone(WhatsAppConversation $conversation, array $flow, int $n): string
     {
         if ($n === 1 || $n === 0) {
             return $this->mainMenu($conversation);
@@ -1403,7 +1845,19 @@ class WhatsappBotService
             return $this->farewell($conversation);
         }
 
-        return $this->invalidOption($conversation, $this->flowForConversation($conversation) ?? ['step' => 'done', 'data' => [], 'history' => []]);
+        if ($n === 3 && ($flow['data']['kind'] ?? '') === 'turn') {
+            $turn = Turn::with(['barber', 'service'])->find($flow['data']['turn_id'] ?? 0);
+
+            if ($turn && $this->isCancellable($turn)) {
+                return $this->cancelConfirmFor($conversation, 'turn', $turn);
+            }
+
+            $this->clearFlow($conversation->botIdentity());
+
+            return '⚠️ Tu turno ya no está activo, así que no es posible cancelarlo.'."\n\n".$this->menuText();
+        }
+
+        return $this->invalidOption($conversation, $flow);
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1431,9 +1885,9 @@ class WhatsappBotService
             .'📖 Consulta nuestro catálogo:'."\n\n"
             .$lines."\n\n"
             .'¿Qué deseas hacer?'."\n\n"
-            .'1. 📅 Reservar un servicio.'."\n"
-            .'2. 🔁 Consultar otro servicio.'."\n"
-            .'3. 🏠 Volver al menú principal.';
+            .'1️⃣ 📅 Reservar un servicio.'."\n"
+            .'2️⃣ 🔁 Consultar otro servicio.'."\n"
+            .'3️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleServices(WhatsAppConversation $conversation, int $n): string
@@ -1475,9 +1929,9 @@ class WhatsappBotService
             .'Conoce a nuestros barberos:'."\n\n"
             .$lines."\n\n"
             .'¿Qué deseas hacer?'."\n\n"
-            .'1. 📅 Reservar con un barbero.'."\n"
-            .'2. 🔎 Consultar disponibilidad.'."\n"
-            .'3. 🏠 Volver al menú principal.';
+            .'1️⃣ 📅 Reservar con un barbero.'."\n"
+            .'2️⃣ 🔎 Consultar disponibilidad.'."\n"
+            .'3️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleBarbers(WhatsAppConversation $conversation, int $n): string
@@ -1485,9 +1939,9 @@ class WhatsappBotService
         return match ($n) {
             1 => $this->startBooking($conversation),
             2 => $this->availabilityText()."\n\n".'¿Qué deseas hacer?'."\n\n"
-                .'1. 📅 Reservar con un barbero.'."\n"
-                .'2. 🔎 Consultar disponibilidad.'."\n"
-                .'3. 🏠 Volver al menú principal.',
+                .'1️⃣ 📅 Reservar con un barbero.'."\n"
+                .'2️⃣ 🔎 Consultar disponibilidad.'."\n"
+                .'3️⃣ 🏠 Volver al menú principal.',
             3 => $this->mainMenu($conversation),
             default => $this->invalidOption($conversation, ['step' => 'barbers', 'data' => [], 'history' => []]),
         };
@@ -1547,10 +2001,10 @@ class WhatsappBotService
     {
         return '¡Con gusto! 🙌'."\n\n"
             .'Selecciona qué información deseas consultar:'."\n\n"
-            .'1. 📅 Consultar mi próxima cita.'."\n"
-            .'2. 🎟️ Consultar mi turno actual.'."\n"
-            .'3. 🧾 Consultar mis reservas anteriores.'."\n"
-            .'4. 🏠 Volver al menú principal.'."\n\n"
+            .'1️⃣ 📅 Consultar mi próxima cita.'."\n"
+            .'2️⃣ 🎟️ Consultar mi turno actual.'."\n"
+            .'3️⃣ 🧾 Consultar mis reservas anteriores.'."\n"
+            .'4️⃣ 🏠 Volver al menú principal.'."\n\n"
             .'Para ver tus reservas en la web o en la app, escribe *Vincular historial*.';
     }
 
@@ -1573,7 +2027,7 @@ class WhatsappBotService
 
             if ($this->activeTurn($conversation->realPhone())) {
                 return 'ℹ️ No tienes citas programadas en este momento.'."\n\n"
-                    .'Tu turno actual sigue activo; selecciona *2* para verlo.'."\n\n"
+                    .'Tu turno actual sigue activo; selecciona *2️⃣* para verlo.'."\n\n"
                     .$this->consultText();
             }
 
@@ -1589,7 +2043,7 @@ class WhatsappBotService
 
             if ($this->activeAppointment($conversation->realPhone())) {
                 return 'ℹ️ No tienes un turno activo en este momento.'."\n\n"
-                    .'Tu próxima cita sigue agendada; selecciona *1* para verla.'."\n\n"
+                    .'Tu próxima cita sigue agendada; selecciona *1️⃣* para verla.'."\n\n"
                     .$this->consultText();
             }
 
@@ -1611,7 +2065,7 @@ class WhatsappBotService
             .'📅 Fecha: *'.$this->dateLabel(Carbon::parse($appointment->appointment_date?->toDateString()))."*\n"
             .'🕒 Hora: *'.$this->slotLabel(substr((string) $appointment->appointment_time, 0, 5))."*\n"
             .'📌 Estado: *'.$appointment->statusLabel()."*\n\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function turnDetails(WhatsAppConversation $conversation, Turn $turn): string
@@ -1650,13 +2104,13 @@ class WhatsappBotService
             ]);
 
             return $text."\n\n".'¿Qué deseas hacer?'."\n\n"
-                .'1. ✅ Confirmar mi asistencia.'."\n"
-                .'2. ❌ Cancelar mi turno.'."\n"
-                .'3. 💬 Hablar con un asesor.'."\n"
-                .'98. 🏠 Volver al menú principal.';
+                .'1️⃣ ✅ Confirmar mi asistencia.'."\n"
+                .'2️⃣ ❌ Cancelar mi turno.'."\n"
+                .'3️⃣ 💬 Hablar con un asesor.'."\n"
+                .'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
-        return $text."\n\n".'98. 🏠 Volver al menú principal.';
+        return $text."\n\n".'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     /**
@@ -1691,7 +2145,7 @@ class WhatsappBotService
     private function historyText(string $phone): string
     {
         if ($this->lastTenDigits($phone) === '') {
-            return '⚠️ No fue posible identificar tu número para consultar tu historial.'."\n\n".'98. 🏠 Volver al menú principal.';
+            return '⚠️ No fue posible identificar tu número para consultar tu historial.'."\n\n".'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
         $appointments = $this->withoutUnverifiedManualContact(Appointment::query(), new Appointment)
@@ -1727,7 +2181,7 @@ class WhatsappBotService
         $visits = $appointments->concat($turns)->sortByDesc('at')->take(5)->values();
 
         if ($visits->isEmpty()) {
-            return '📭 Aún no registramos visitas asociadas a tu número de WhatsApp.'."\n\n".'98. 🏠 Volver al menú principal.';
+            return '📭 Aún no registramos visitas asociadas a tu número de WhatsApp.'."\n\n".'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
         $lines = $visits->map(function (array $visit) {
@@ -1745,7 +2199,7 @@ class WhatsappBotService
             return $line;
         })->implode("\n");
 
-        return '🧾 *Tus últimas visitas*'."\n\n".$lines."\n\n".'98. 🏠 Volver al menú principal.';
+        return '🧾 *Tus últimas visitas*'."\n\n".$lines."\n\n".'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     // ------------------------------------------------------------------------------------------
@@ -1788,11 +2242,11 @@ class WhatsappBotService
             .($appointment->barber?->name ? ' con *'.$appointment->barber->name.'*' : '')."\n\n"
             .'Estamos aquí para ayudarte a realizar los cambios que necesites.'."\n\n"
             .'Selecciona qué información deseas modificar:'."\n\n"
-            .'1. ✂️ Cambiar el servicio.'."\n"
-            .'2. 💈 Cambiar el barbero.'."\n"
-            .'3. 🗓️ Cambiar la fecha.'."\n"
-            .'4. 🕒 Cambiar el horario.'."\n"
-            .'5. 🏠 Volver al menú principal.';
+            .'1️⃣ ✂️ Cambiar el servicio.'."\n"
+            .'2️⃣ 💈 Cambiar el barbero.'."\n"
+            .'3️⃣ 🗓️ Cambiar la fecha.'."\n"
+            .'4️⃣ 🕒 Cambiar el horario.'."\n"
+            .'5️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleModify(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -1862,11 +2316,11 @@ class WhatsappBotService
             return '⚠️ Estamos actualizando nuestro catálogo de servicios. Escríbenos en un rato y con gusto te ayudamos.';
         }
 
-        $lines = $services->map(fn (Service $service, int $index) => ($index + 1).'. *'.$service->name.'* — '.$this->money($service->price))->implode("\n");
+        $lines = $services->map(fn (Service $service, int $index) => KeycapNumber::format($index + 1).' *'.$service->name.'* — '.$this->money($service->price))->implode("\n");
 
         return '✂️ Selecciona el nuevo servicio:'."\n\n".$lines."\n\n"
-            .'99. ⬅️ Volver al paso anterior.'."\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleModService(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -1944,14 +2398,14 @@ class WhatsappBotService
         $barbers = $this->barbersByIds((array) ($data['barbers'] ?? []));
 
         if ($barbers->isEmpty()) {
-            return '⚠️ No hay barberos disponibles para este servicio.'."\n\n".'98. 🏠 Volver al menú principal.';
+            return '⚠️ No hay barberos disponibles para este servicio.'."\n\n".'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
-        $lines = $barbers->values()->map(fn (User $barber, int $index) => ($index + 1).'. *'.$barber->name.'*'.($barber->specialty ? ' — '.$barber->specialty : ''))->implode("\n");
+        $lines = $barbers->values()->map(fn (User $barber, int $index) => KeycapNumber::format($index + 1).' *'.$barber->name.'*'.($barber->specialty ? ' — '.$barber->specialty : ''))->implode("\n");
 
         return '💈 Selecciona el nuevo barbero:'."\n\n".$lines."\n\n"
-            .'99. ⬅️ Volver al paso anterior.'."\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleModBarber(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -2017,14 +2471,14 @@ class WhatsappBotService
         $dates = (array) ($data['dates'] ?? []);
 
         if ($dates === []) {
-            return '⚠️ No hay fechas disponibles por ahora.'."\n\n".'98. 🏠 Volver al menú principal.';
+            return '⚠️ No hay fechas disponibles por ahora.'."\n\n".'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
-        $lines = collect($dates)->values()->map(fn (string $date, int $index) => ($index + 1).'. '.$this->dateOptionLabel($date))->implode("\n");
+        $lines = collect($dates)->values()->map(fn (string $date, int $index) => KeycapNumber::format($index + 1).' '.$this->dateOptionLabel($date))->implode("\n");
 
         return '🗓️ Selecciona la nueva fecha:'."\n\n".$lines."\n\n"
-            .'99. ⬅️ Volver al paso anterior.'."\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleModDate(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -2072,14 +2526,14 @@ class WhatsappBotService
         $date = (string) ($data['date'] ?? '');
 
         if ($slots === []) {
-            return '⚠️ No quedan horarios disponibles ese día.'."\n\n".'98. 🏠 Volver al menú principal.';
+            return '⚠️ No quedan horarios disponibles ese día.'."\n\n".'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
-        $lines = collect($slots)->values()->map(fn (string $slot, int $index) => ($index + 1).'. '.$this->slotLabel($slot))->implode("\n");
+        $lines = collect($slots)->values()->map(fn (string $slot, int $index) => KeycapNumber::format($index + 1).' '.$this->slotLabel($slot))->implode("\n");
 
         return '🕒 Horarios disponibles para el *'.$this->dateLabel(Carbon::parse($date)).'*:'."\n\n".$lines."\n\n"
-            .'99. ⬅️ Volver al paso anterior.'."\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleModTime(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -2152,9 +2606,9 @@ class WhatsappBotService
     {
         return 'Entendemos que tus planes pueden cambiar. 🤝'."\n\n"
             .'Selecciona qué deseas cancelar:'."\n\n"
-            .'1. 📅 Mi cita programada.'."\n"
-            .'2. 🎟️ Mi turno actual.'."\n"
-            .'3. 🏠 Regresar al menú principal.';
+            .'1️⃣ 📅 Mi cita programada.'."\n"
+            .'2️⃣ 🎟️ Mi turno actual.'."\n"
+            .'3️⃣ 🏠 Regresar al menú principal.';
     }
 
     private function handleCancelMenu(WhatsAppConversation $conversation, int $n): string
@@ -2204,7 +2658,7 @@ class WhatsappBotService
 
         return '✍️ Para encontrar '.$what.', escribe el *nombre y apellido* con el que hiciste la reserva.'."\n\n"
             .'Ejemplo: *María Gómez*.'."\n\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleCancelName(WhatsAppConversation $conversation, array $flow, string $text): string
@@ -2213,7 +2667,7 @@ class WhatsappBotService
 
         if ($name === null) {
             return '⚠️ Escribe tu *nombre y apellido* (sin números), por ejemplo: *María Gómez*.'."\n\n"
-                .'98. 🏠 Volver al menú principal.';
+                .'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
         $kind = (string) ($flow['data']['kind'] ?? 'any');
@@ -2228,7 +2682,7 @@ class WhatsappBotService
                 .' para el cliente *'.$name.'*.'."\n\n"
                 .'Revisa que esté escrito igual que en la reserva y vuelve a escribirlo.'."\n\n"
                 .($tries >= 2 ? '💬 Si prefieres, escribe *asesor* y te ayuda una persona del equipo.'."\n\n" : '')
-                .'98. 🏠 Volver al menú principal.';
+                .'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
         if (count($matches) === 1) {
@@ -2250,15 +2704,15 @@ class WhatsappBotService
             ->map(function (array $option, int $index) {
                 $subject = $this->subjectFrom(['kind' => $option['kind'], 'id' => $option['id']]);
 
-                return $subject ? ($index + 1).'. '.$this->bookingLine($subject) : null;
+                return $subject ? KeycapNumber::format($index + 1).' '.$this->bookingLine($subject) : null;
             })
             ->filter()
             ->implode("\n");
 
         return '📋 Encontré varias reservas a ese nombre. ¿Cuál deseas cancelar?'."\n\n"
             .$lines."\n\n"
-            .'99. ⬅️ Volver al paso anterior.'."\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleCancelPick(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -2301,7 +2755,7 @@ class WhatsappBotService
     private function cancelVerifyText(): string
     {
         return '🔐 Por seguridad, escribe los *4 últimos dígitos* del teléfono que registraste en la reserva.'."\n\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleCancelVerify(WhatsAppConversation $conversation, array $flow, string $text): string
@@ -2335,7 +2789,7 @@ class WhatsappBotService
         $this->saveFlow($conversation->botIdentity(), $flow);
 
         return '⚠️ Esos dígitos no coinciden con el teléfono de la reserva. Inténtalo de nuevo.'."\n\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     /**
@@ -2452,9 +2906,9 @@ class WhatsappBotService
 
         return '⚠️ ¿Confirmas que deseas cancelar tu *'.$type.'*?'."\n\n"
             .'Al confirmar, se liberará el espacio correspondiente para que otro cliente pueda recibir atención.'."\n\n"
-            .'1. ✅ Sí, confirmar cancelación.'."\n"
-            .'2. ↩️ No, conservar mi reserva.'."\n"
-            .'3. 🏠 Volver al menú principal.';
+            .'1️⃣ ✅ Sí, confirmar cancelación.'."\n"
+            .'2️⃣ ↩️ No, conservar mi reserva.'."\n"
+            .'3️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleCancelConfirm(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -2546,16 +3000,16 @@ class WhatsappBotService
             .'Agradecemos que nos hayas informado con anticipación. Esto nos permite organizar mejor nuestra agenda y ofrecer ese espacio a otro cliente.'."\n\n"
             .'Esperamos tener el gusto de atenderte próximamente. 💈'."\n\n"
             .'¡Gracias por elegir *'.$this->brand().'*!'."\n\n"
-            .'1. 📅 Realizar una nueva reserva.'."\n"
-            .'2. 🏠 Volver al menú principal.'."\n"
-            .'3. 👋 Finalizar conversación.';
+            .'1️⃣ 📅 Realizar una nueva reserva.'."\n"
+            .'2️⃣ 🏠 Volver al menú principal.'."\n"
+            .'3️⃣ 👋 Finalizar conversación.';
     }
 
     private function cancelDoneText(): string
     {
-        return '1. 📅 Realizar una nueva reserva.'."\n"
-            .'2. 🏠 Volver al menú principal.'."\n"
-            .'3. 👋 Finalizar conversación.';
+        return '1️⃣ 📅 Realizar una nueva reserva.'."\n"
+            .'2️⃣ 🏠 Volver al menú principal.'."\n"
+            .'3️⃣ 👋 Finalizar conversación.';
     }
 
     private function handleCancelDone(WhatsAppConversation $conversation, int $n): string
@@ -2603,8 +3057,8 @@ class WhatsappBotService
 
         // "¡Hola, Ana! Tu cita en … quedó confirmada" con servicio, tipo de servicio, fecha, hora, barbero…
         return AppointmentMessages::confirmed($appointment->loadMissing(['service', 'barber']), thanks: true)."\n\n"
-            .'1. 🏠 Volver al menú principal.'."\n"
-            .'2. 👋 Finalizar conversación.';
+            .'1️⃣ 🏠 Volver al menú principal.'."\n"
+            .'2️⃣ 👋 Finalizar conversación.';
     }
 
     private function confirmTurn(WhatsAppConversation $conversation, Turn $turn): string
@@ -2635,8 +3089,9 @@ class WhatsappBotService
             .'Tu turno *'.$this->turnNumber($turn).'* continúa activo y *ya puedes acercarte a nuestra barbería para recibir tu servicio*.'."\n\n"
             .'Te recomendamos estar pendiente de los llamados de nuestro equipo para no perder tu oportunidad de atención.'."\n\n"
             .'💈 ¡Gracias por elegir *'.$this->brand().'*!'."\n\n"
-            .'1. 🏠 Volver al menú principal.'."\n"
-            .'2. 👋 Finalizar conversación.';
+            .KeycapNumber::format(1).' 🏠 Volver al menú principal.'."\n"
+            .KeycapNumber::format(2).' 👋 Finalizar conversación.'."\n"
+            .KeycapNumber::format(3).' ❌ Cancelar mi turno.';
     }
 
     // ------------------------------------------------------------------------------------------
@@ -2660,8 +3115,8 @@ class WhatsappBotService
             .'Vamos a poner tu conversación en manos de un asesor de *'.$this->brand().'* para brindarte una atención personalizada.'."\n\n"
             .$availability
             .'Selecciona una opción:'."\n\n"
-            .'1. 💬 Solicitar atención de un asesor.'."\n"
-            .'2. 🏠 Regresar al menú principal.';
+            .'1️⃣ 💬 Solicitar atención de un asesor.'."\n"
+            .'2️⃣ 🏠 Regresar al menú principal.';
     }
 
     private function handleAdvisor(WhatsAppConversation $conversation, int $n): string
@@ -2704,11 +3159,11 @@ class WhatsappBotService
     {
         return '📭 Actualmente no encontramos citas ni turnos activos asociados a tu número de WhatsApp.'."\n\n"
             .'¿Deseas realizar alguna de las siguientes acciones?'."\n\n"
-            .'1. 📅 Agendar una cita.'."\n"
-            .'2. ✂️ Consultar servicios y precios.'."\n"
-            .'3. 💈 Conocer nuestros barberos.'."\n"
-            .'4. 💬 Hablar con un asesor.'."\n"
-            .'5. 🏠 Volver al menú principal.';
+            .'1️⃣ 📅 Agendar una cita.'."\n"
+            .'2️⃣ ✂️ Consultar servicios y precios.'."\n"
+            .'3️⃣ 💈 Conocer nuestros barberos.'."\n"
+            .'4️⃣ 💬 Hablar con un asesor.'."\n"
+            .'5️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleNoBookings(WhatsAppConversation $conversation, int $n): string
@@ -2749,10 +3204,10 @@ class WhatsappBotService
 
         return implode("\n", $lines)."\n\n"
             .'¿Deseas continuar con tu turno? 🎟️'."\n\n"
-            .'1. ✅ Sí, deseo recibir el servicio.'."\n"
-            .'2. ❌ Cancelar mi turno.'."\n"
-            .'3. 💬 Necesito más información.'."\n"
-            .'98. 🏠 Volver al menú principal.';
+            .'1️⃣ ✅ Sí, deseo recibir el servicio.'."\n"
+            .'2️⃣ ❌ Cancelar mi turno.'."\n"
+            .'3️⃣ 💬 Necesito más información.'."\n"
+            .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleTurnActions(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -2785,9 +3240,9 @@ class WhatsappBotService
     private function invalidText(): string
     {
         return '⚠️ No hemos podido identificar la opción seleccionada.'."\n\n"
-            .'Por favor, responde *únicamente* con uno de los números disponibles en el menú.'."\n\n"
-            .'1. 🔁 Intentar nuevamente.'."\n"
-            .'2. 🏠 Regresar al menú principal.';
+            .'Por favor, responde *únicamente* con el emoji del número disponible en el menú (1️⃣, 2️⃣, 3️⃣…).'."\n\n"
+            .KeycapNumber::format(1).' 🔁 Intentar nuevamente.'."\n"
+            .KeycapNumber::format(2).' 🏠 Regresar al menú principal.';
     }
 
     private function handleInvalid(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -2816,10 +3271,10 @@ class WhatsappBotService
     {
         return '⏳ El horario seleccionado ya no se encuentra disponible.'."\n\n"
             .'No te preocupes, podemos ayudarte a encontrar otra alternativa. 🤝'."\n\n"
-            .'1. 🕒 Consultar otros horarios.'."\n"
-            .'2. 🗓️ Seleccionar otra fecha.'."\n"
-            .'3. 💈 Elegir otro barbero.'."\n"
-            .'4. 🏠 Volver al menú principal.';
+            .'1️⃣ 🕒 Consultar otros horarios.'."\n"
+            .'2️⃣ 🗓️ Seleccionar otra fecha.'."\n"
+            .'3️⃣ 💈 Elegir otro barbero.'."\n"
+            .'4️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleSlotTaken(WhatsAppConversation $conversation, array $flow, int $n): string
@@ -2877,9 +3332,9 @@ class WhatsappBotService
     {
         return '⚠️ En este momento no ha sido posible procesar tu solicitud.'."\n\n"
             .'No te preocupes, puedes intentarlo nuevamente o comunicarte con uno de nuestros asesores.'."\n\n"
-            .'1. 🔁 Intentar nuevamente.'."\n"
-            .'2. 💬 Hablar con un asesor.'."\n"
-            .'3. 🏠 Volver al menú principal.';
+            .'1️⃣ 🔁 Intentar nuevamente.'."\n"
+            .'2️⃣ 💬 Hablar con un asesor.'."\n"
+            .'3️⃣ 🏠 Volver al menú principal.';
     }
 
     private function handleErrorOptions(WhatsAppConversation $conversation, int $n): string
@@ -2914,30 +3369,30 @@ class WhatsappBotService
             return '¡Gracias por comunicarte con *'.$this->brand().'*! 👋'."\n\n"
                 .'🌙 En este momento nos encontramos *fuera de nuestro horario de atención*.'."\n\n"
                 .'Puedes continuar utilizando nuestro asistente virtual para consultar servicios, precios y gestionar tus reservas.'."\n\n"
-                .'1. 📅 Agendar una cita.'."\n"
-                .'2. ✂️ Consultar servicios y precios.'."\n"
-                .'3. 💈 Conocer nuestros barberos.'."\n"
-                .'4. 🔎 Consultar mi cita o turno.'."\n"
-                .'5. ✏️ Modificar una reserva.'."\n"
-                .'6. ❌ Cancelar una reserva.'."\n"
-                .'7. 👋 Finalizar conversación.'."\n\n"
-                .'8. 💬 Dejar una solicitud para un asesor.'."\n\n"
+                .'1️⃣ 📅 Agendar una cita.'."\n"
+                .'2️⃣ ✂️ Consultar servicios y precios.'."\n"
+                .'3️⃣ 💈 Conocer nuestros barberos.'."\n"
+                .'4️⃣ 🔎 Consultar mi cita o turno.'."\n"
+                .'5️⃣ ✏️ Modificar una reserva.'."\n"
+                .'6️⃣ ❌ Cancelar una reserva.'."\n"
+                .'7️⃣ 👋 Finalizar conversación.'."\n\n"
+                .'8️⃣ 💬 Dejar una solicitud para un asesor.'."\n\n"
                 .'🎟️ Los turnos por orden de llegada se reciben durante el horario de atención, siempre que el servicio alcance a terminar antes del cierre.'."\n\n"
-                .'Responde únicamente con el *número* de la opción que deseas.';
+                .'Responde con el emoji del número de la opción que deseas.';
         }
 
         return '¡Hola! 👋 Bienvenido a *'.$this->brand().'*.'."\n\n"
             .'Nos alegra tenerte aquí. Estamos listos para brindarte una experiencia de cuidado personal y ayudarte a lucir tu mejor estilo.'."\n\n"
             .'¿Qué deseas hacer?'."\n\n"
-            .'1. 📅 Agendar una cita (con fecha y hora).'."\n"
-            .'2. 🎟️ Tomar un turno (hoy, por orden de llegada).'."\n"
-            .'3. ✂️ Consultar servicios y precios.'."\n"
-            .'4. 💈 Conocer nuestros barberos.'."\n"
-            .'5. 🔎 Consultar mi cita o turno.'."\n"
-            .'6. ✏️ Modificar una reserva.'."\n"
-            .'7. ❌ Cancelar una reserva.'."\n"
-            .'8. 💬 Hablar con un asesor.'."\n\n"
-            .'Responde únicamente con el *número* de la opción que deseas.';
+            .'1️⃣ 📅 Agendar una cita (con fecha y hora).'."\n"
+            .'2️⃣ 🎟️ Tomar un turno (hoy, por orden de llegada).'."\n"
+            .'3️⃣ ✂️ Consultar servicios y precios.'."\n"
+            .'4️⃣ 💈 Conocer nuestros barberos.'."\n"
+            .'5️⃣ 🔎 Consultar mi cita o turno.'."\n"
+            .'6️⃣ ✏️ Modificar una reserva.'."\n"
+            .'7️⃣ ❌ Cancelar una reserva.'."\n"
+            .'8️⃣ 💬 Hablar con un asesor.'."\n\n"
+            .'Responde con el emoji del número de la opción que deseas.';
     }
 
     // ------------------------------------------------------------------------------------------
@@ -3291,6 +3746,25 @@ class WhatsappBotService
     public function forgetConversation(string $identity): void
     {
         $this->clearFlow($identity);
+    }
+
+    /**
+     * Deja listo el menú de la confirmación del turno para que el cliente pueda responder
+     * 1️⃣ volver, 2️⃣ finalizar o 3️⃣ cancelar directamente sobre ese mensaje.
+     */
+    public function rememberTurnConfirmation(string $phone, int $turnId): void
+    {
+        $identity = $this->whatsApp->normalizePhone($phone);
+
+        if ($identity === '' || $turnId <= 0) {
+            return;
+        }
+
+        $this->saveFlow($identity, [
+            'step' => 'done',
+            'data' => ['kind' => 'turn', 'turn_id' => $turnId],
+            'history' => [],
+        ]);
     }
 
     /** minúsculas, sin acentos y con espacios colapsados. */

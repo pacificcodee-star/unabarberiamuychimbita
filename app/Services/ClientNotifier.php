@@ -8,6 +8,8 @@ use App\Models\SiteSetting;
 use App\Models\Turn;
 use App\Support\AppointmentMessages;
 use App\Support\AttendanceConfirmation;
+use App\Support\KeycapNumber;
+use App\Support\TurnMessages;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -30,7 +32,7 @@ class ClientNotifier
     public const REMINDER_TYPES = ['appt_reminder_60', 'appt_reminder_15', 'appt_reminder_0', 'appt_reminder_30'];
 
     /** Avisos por WhatsApp que piden una respuesta del cliente (confirmar, cancelar…). */
-    public const ANSWERABLE_TYPES = ['appt_booked', 'appt_pending', 'appt_reactivated', 'appt_rescheduled', 'turn_reminder', ...self::REMINDER_TYPES];
+    public const ANSWERABLE_TYPES = ['appt_booked', 'appt_pending', 'appt_reactivated', 'appt_rescheduled', 'turn_confirmed', 'turn_reminder', ...self::REMINDER_TYPES];
 
     /** Avisos de llegada del turno: hora estimada de llegada y recordatorio 15 minutos antes. */
     public const ARRIVAL_NOTICE = 'turn_arrival';
@@ -54,14 +56,14 @@ class ClientNotifier
             $turn,
             'turn_confirmed',
             'Turno '.$this->number($turn).' confirmado',
-            '¡Tu turno ha sido confirmado! Tu número de turno es el '.$this->number($turn).$this->withBarberAndService($turn).'. Te avisaremos cuando se aproxime tu atención.',
+            TurnMessages::confirmed($turn),
             ttlMinutes: (int) config('notificaciones.ttl_minutes.confirmation', 120),
         );
     }
 
-    public function turnNext(Turn $turn, ?Carbon $estimatedCall = null): void
+    public function turnNext(Turn $turn, ?Carbon $estimatedArrival = null): void
     {
-        $when = $estimatedCall ? ' Hora aproximada: '.$this->time($estimatedCall) : '';
+        $when = $estimatedArrival ? ' Hora aproximada: '.$this->time($estimatedArrival) : '';
 
         $this->queue(
             $turn,
@@ -113,10 +115,10 @@ class ClientNotifier
             .'🕒 *Hora estimada de atención:* '.$this->time($startAt)."\n"
             .'⏳ *Tiempo aproximado:* '.max(1, $minutesBefore).' minutos.'."\n\n"
             .'Por favor mantente atento a tu WhatsApp. Este es un aviso previo; espera nuestro mensaje de llamado para acercarte.'."\n\n"
-            .'¿Deseas conservar tu turno?'."\n"
-            .'1. Sí, confirmaré mi asistencia.'."\n"
-            .'2. Cancelar mi turno.'."\n"
-            .'3. 💬 Necesito más información.';
+            .'¿Deseas conservar tu turno?'."\n\n"
+            .KeycapNumber::format(1).' ✅ Sí, confirmaré mi asistencia.'."\n"
+            .KeycapNumber::format(2).' ❌ Cancelar mi turno.'."\n"
+            .KeycapNumber::format(3).' 💬 Necesito más información.';
 
         $this->queue($turn, 'turn_reminder', 'Tu turno está por comenzar', $body, ttlMinutes: 15, stamp: $stamp);
     }
@@ -844,11 +846,15 @@ class ClientNotifier
 
         if ($ok) {
             $notification->update(['status' => ClientNotification::SENT, 'sent_at' => now()]);
+            $identity = $this->whatsApp->normalizePhone((string) $subject->client_phone);
 
-            // Mensajes que el cliente contesta ("SÍ", "1", "CANCELAR"): su respuesta se lee contra este mensaje,
-            // no contra un menú del bot que haya quedado abierto de antes.
-            if (in_array($notification->type, self::ANSWERABLE_TYPES, true)) {
-                app(\App\Services\WhatsApp\WhatsappBotService::class)->forgetConversation($this->whatsApp->normalizePhone((string) $subject->client_phone));
+            // Mensajes que el cliente contesta ("SÍ", "1️⃣", "CANCELAR"): su respuesta se lee contra este
+            // mensaje, no contra un menú del bot que haya quedado abierto de antes. La confirmación del
+            // turno abre su propio menú (volver, finalizar o cancelar el turno).
+            if ($notification->type === 'turn_confirmed' && $subject instanceof Turn && ! str_contains((string) $notification->dedupe_key, ':arrival:')) {
+                app(\App\Services\WhatsApp\WhatsappBotService::class)->rememberTurnConfirmation($identity, (int) $subject->id);
+            } elseif (in_array($notification->type, self::ANSWERABLE_TYPES, true)) {
+                app(\App\Services\WhatsApp\WhatsappBotService::class)->forgetConversation($identity);
             }
 
             return true;
@@ -929,13 +935,16 @@ class ClientNotifier
     /** Quita la negrita de WhatsApp (*texto*) para los canales que la muestran tal cual. */
     /**
      * Texto para la notificación del navegador o de la app: sin asteriscos, sin opciones de menú
-     * ("1. Volver…") ni enlaces sueltos, y en máximo 160 caracteres.
+     * ("1. Volver…" o "1️⃣ Volver…") ni enlaces sueltos, y en máximo 160 caracteres.
      */
     private function pushSummary(string $text): string
     {
         $lines = collect(preg_split('/\R/u', str_replace('*', '', $text)))
             ->map(fn ($line) => trim($line))
-            ->filter(fn ($line) => $line !== '' && ! preg_match('/^\d+\.\s/u', $line) && ! preg_match('~^https?://~u', $line));
+            ->filter(fn ($line) => $line !== ''
+                && ! preg_match('/^\d+\.\s/u', $line)
+                && ! preg_match('/^(?:[0-9]\x{FE0F}?\x{20E3}|🔟)/u', $line)
+                && ! preg_match('~^https?://~u', $line));
 
         return Str::limit(trim((string) preg_replace('/\s+/u', ' ', $lines->take(2)->implode(' '))), 160, '…');
     }
