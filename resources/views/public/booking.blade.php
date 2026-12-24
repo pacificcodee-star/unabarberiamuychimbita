@@ -584,6 +584,8 @@
                 if (!result.times.length) {
                     status('bi-calendar-x', 'No hay horas disponibles para este día. Prueba otra fecha u otro barbero.');
                     help.textContent = '';
+                    // El calendario puede saltar solo al siguiente día con horas (si el cliente no eligió fecha).
+                    if (!quiet) document.dispatchEvent(new CustomEvent('booking:day-empty', { detail: { date: date.value } }));
                 } else {
                     const items = result.times.map((slot, index) => {
                         const wrap = document.createElement('div');
@@ -670,6 +672,8 @@
         if (initialChanged) input.value = initial;
 
         let pending = initial;
+        // Pasa a true cuando el cliente toca un día: desde ahí no se cambia su fecha automáticamente.
+        let userPicked = false;
         let view = new Date(fromKey(initial).getFullYear(), fromKey(initial).getMonth(), 1);
         // «Aplicar» no puede quedar bloqueado por el día que ya viene marcado (hoy): se habilita
         // siempre que haya un día elegible, de modo que hoy también se pueda confirmar con el botón.
@@ -718,10 +722,11 @@
                         dot.className = 'cal-dot';
                         dot.setAttribute('aria-hidden', 'true');
                         button.appendChild(dot);
+                        // Tocar un día ya lo aplica: las horas de abajo siempre corresponden al día marcado.
                         button.addEventListener('click', () => {
                             pending = key;
-                            syncApply();
-                            render();
+                            userPicked = true;
+                            commit();
                         });
                     } else {
                         button.setAttribute('aria-label', dayLabel(date) + ' (no disponible)');
@@ -732,7 +737,8 @@
             grid.replaceChildren(...cells);
         };
 
-        apply.addEventListener('click', () => {
+        // Pasa el día marcado al campo de la reserva y recarga las horas si cambió.
+        function commit() {
             if (!applicable()) return;
             if (input.value !== pending) {
                 input.value = pending;
@@ -740,6 +746,47 @@
             }
             syncApply();
             render();
+        }
+        apply.addEventListener('click', () => { userPicked = true; commit(); });
+
+        // Si el día propuesto (p. ej. hoy) ya no tiene horas y el cliente no ha elegido fecha,
+        // se busca el siguiente día con horas libres para ese barbero y servicio y se marca solo.
+        const form = document.querySelector('[data-booking-slots]');
+        const barberField = document.getElementById('appointmentBarber');
+        const serviceField = document.getElementById('appointmentService');
+        let searchId = 0;
+        const resetSearch = () => { searchId++; };
+        barberField?.addEventListener('change', resetSearch);
+        serviceField?.addEventListener('change', resetSearch);
+        document.addEventListener('booking:day-empty', async (event) => {
+            if (userPicked || !form || !barberField?.value || !serviceField?.value) return;
+            const from = event.detail?.date;
+            if (!from || from !== input.value) return;
+            const current = ++searchId;
+            const day = fromKey(from);
+            for (let i = 0; i < 14; i++) {
+                day.setDate(day.getDate() + 1);
+                if (day > maxDate) return;
+                if (!canPick(day)) continue;
+                const key = toKey(day);
+                try {
+                    const url = new URL(form.dataset.bookingSlots, window.location.origin);
+                    url.searchParams.set('barber_id', barberField.value);
+                    url.searchParams.set('service_id', serviceField.value);
+                    url.searchParams.set('date', key);
+                    const response = await window.safeFetch(url, { headers: { Accept: 'application/json' } }, 12000);
+                    const result = await response.json();
+                    if (current !== searchId || userPicked || input.value !== from) return;
+                    if (Array.isArray(result?.times) && result.times.length) {
+                        pending = key;
+                        view = new Date(day.getFullYear(), day.getMonth(), 1);
+                        commit();
+                        return;
+                    }
+                } catch (error) {
+                    return;
+                }
+            }
         });
         prev.addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() - 1, 1); render(); });
         next.addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() + 1, 1); render(); });
@@ -749,6 +796,7 @@
             const date = fromKey(value);
             if (Number.isNaN(date.getTime())) return;
             pending = value;
+            userPicked = true;
             view = new Date(date.getFullYear(), date.getMonth(), 1);
             syncApply();
             render();
