@@ -35,6 +35,7 @@ class SurveySystemTest extends TestCase
         // apagada (solo WhatsApp); ese modo se prueba aparte en los tests "only_whatsapp".
         config([
             'encuestas.enabled' => true,
+            'encuestas.send_invitations' => true,
             'encuestas.whatsapp' => true,
             'encuestas.web' => true,
             'encuestas.send_delay_minutes' => 2,
@@ -298,7 +299,7 @@ class SurveySystemTest extends TestCase
         $this->get(route('public.reviews'))->assertDontSee('class="rv-score"', false);
     }
 
-    public function test_marking_attended_from_the_panel_sends_thanks_and_keeps_the_survey_after_it(): void
+    public function test_marking_attended_from_the_panel_sends_thanks_and_does_not_send_the_survey(): void
     {
         $this->whatsappConfig();
         config(['encuestas.web' => false]);
@@ -312,14 +313,15 @@ class SurveySystemTest extends TestCase
         $this->assertDatabaseCount('sales', 1);
         $thanks = ClientNotification::where('type', 'service_thanks')->where('channel', 'whatsapp')->firstOrFail();
         $survey = ClientNotification::where('type', 'survey_invite')->where('channel', 'whatsapp')->firstOrFail();
-        // El "Gracias por tu visita" no cancela la encuesta, y la encuesta sale después.
-        $this->assertNotSame(ClientNotification::CANCELLED, $survey->status);
+        // El "Gracias por tu visita" sale normal; la invitación de encuesta queda vencida por el apagado.
         $this->assertTrue($survey->scheduled_for->gt($thanks->scheduled_for));
 
         $this->travel(3)->minutes();
         app(\App\Services\ClientNotifier::class)->processDue();
-        $this->assertSame(ClientNotification::SENT, $survey->fresh()->status);
-        Http::assertSent(fn ($request) => str_contains((string) $request['text'], 'del *1 al 5*'));
+        $this->assertSame(ClientNotification::SENT, $thanks->fresh()->status);
+        $this->assertSame(ClientNotification::CANCELLED, $survey->fresh()->status);
+        Http::assertSent(fn ($request) => str_contains((string) ($request['text'] ?? ''), 'Gracias por tu visita'));
+        Http::assertNotSent(fn ($request) => str_contains((string) ($request['text'] ?? ''), 'del *1 al 5*'));
     }
 
     public function test_deleting_the_appointment_removes_its_survey_from_results(): void
@@ -536,7 +538,6 @@ class SurveySystemTest extends TestCase
     public function test_whatsapp_survey_prompts_and_accepts_keycap_emojis(): void
     {
         $this->whatsappConfig();
-        config(['encuestas.send_invitations' => true]);
         $this->finishedAndSent();
 
         $this->write('5️⃣')->assertOk();
@@ -571,6 +572,17 @@ class SurveySystemTest extends TestCase
         $this->finishedAndSent();
         $this->write('5');
         $this->assertSame(0, SurveySession::count());
+    }
+
+    public function test_survey_invitations_are_not_created_when_disabled(): void
+    {
+        config(['encuestas.send_invitations' => false]);
+        $this->appointment()->update(['status' => 'atendida']);
+        $this->travel(31)->minutes();
+        app(SurveyService::class)->tick();
+
+        $this->assertSame(0, SurveyInvitation::count());
+        $this->assertSame(0, ClientNotification::where('type', 'survey_invite')->count());
     }
 
     // 13. WhatsApp falla → la aplicación sigue funcionando.
