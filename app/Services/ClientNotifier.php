@@ -108,7 +108,7 @@ class ClientNotifier
             .'¿Deseas conservar tu turno?'."\n"
             .'1. Sí, confirmaré mi asistencia.'."\n"
             .'2. Cancelar mi turno.'."\n"
-            .'3. Necesito ayuda.';
+            .'3. 💬 Necesito más información.';
 
         $this->queue($turn, 'turn_reminder', 'Tu turno está por comenzar', $body, ttlMinutes: 15, stamp: $stamp);
     }
@@ -282,8 +282,7 @@ class ClientNotifier
         $short = AppointmentMessages::short($appointment); // resumen de una línea para el aviso del navegador
 
         if (! $active) {
-            // La encuesta no se toca aquí: al quedar atendida se acaba de programar y debe salir
-            // después del "Gracias por tu visita". Si la cita deja de estar atendida, SurveyService la cancela.
+            // Las invitaciones de encuesta están desactivadas; se conserva únicamente el agradecimiento por la visita.
             $this->cancelPending($appointment, except: ['survey_invite']);
 
             if ($to === 'cancelada' && $from !== 'cancelada') {
@@ -349,7 +348,7 @@ class ClientNotifier
                 .'💈 *Barbero:* '.$barber."\n\n"
                 .'Te recomendamos llegar 5 minutos antes para comenzar a tiempo.'."\n\n"
                 .'Si necesitas cancelar o tienes alguna novedad, responde *CANCELAR* o escríbenos por este chat.'."\n\n"
-                .'¡Estamos listos para atenderte. Te esperamos!',
+                .'¡Estamos listos para atenderte! Te esperamos.',
             ],
         ];
 
