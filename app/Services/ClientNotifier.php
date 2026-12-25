@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\Appointment;
 use App\Models\ClientNotification;
+use App\Models\ConsentRecord;
 use App\Models\SiteSetting;
 use App\Models\Turn;
 use App\Support\AppointmentMessages;
@@ -277,6 +278,21 @@ class ClientNotifier
         $normalized = $this->whatsApp->normalizePhone((string) $phone);
 
         return preg_match('/\A[1-9][0-9]{7,14}\z/D', $normalized) === 1 ? $normalized : '';
+    }
+
+    /** Teléfono escrito a mano en el chat: no identifica al remitente ni recibe avisos a ese número. */
+    private function isManualContact(Turn $turn): bool
+    {
+        if (filled($turn->history_whatsapp_phone)) {
+            return false;
+        }
+
+        return ConsentRecord::query()
+            ->where('subject_type', $turn->getMorphClass())
+            ->where('subject_id', $turn->getKey())
+            ->where('purpose', 'tratamiento_reserva')
+            ->where('channel', 'whatsapp_manual')
+            ->exists();
     }
 
     private function arrivalRow(Turn $turn, string $type): ?ClientNotification
@@ -605,7 +621,9 @@ class ClientNotifier
     {
         $at = $at ?: now();
         $channels = ['push'];
-        $operational = $subject instanceof Turn && in_array($type, self::OPERATIONAL_TURN_TYPES, true);
+        $operational = $subject instanceof Turn
+            && in_array($type, self::OPERATIONAL_TURN_TYPES, true)
+            && ! $this->isManualContact($subject);
         $canWhatsApp = $operational
             ? $this->validPhone($subject->client_phone) !== ''
             : ($subject->whatsapp_consent && filled($subject->client_phone));
@@ -855,6 +873,15 @@ class ClientNotifier
         $isOperational = $subject instanceof Turn && in_array($notification->type, self::OPERATIONAL_TURN_TYPES, true);
 
         if ($isOperational) {
+            if ($this->isManualContact($subject)) {
+                $notification->update([
+                    'status' => ClientNotification::CANCELLED,
+                    'last_error' => 'Contacto escrito manualmente en el chat: no se envían avisos al teléfono sin verificar.',
+                ]);
+
+                return false;
+            }
+
             // Los avisos operativos del turno (llamado, próximo, recordatorio y llegada) se envían
             // al teléfono registrado siempre que sea válido, aunque la casilla de avisos no se haya marcado.
             if ($this->validPhone($subject->client_phone) === '') {

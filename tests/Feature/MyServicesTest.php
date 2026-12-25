@@ -76,7 +76,8 @@ class MyServicesTest extends TestCase
         $this->assertSame(2, Appointment::count());
         $this->postJson($action.'cancelar')->assertOk();
         $this->postJson($action.'cancelar')->assertUnprocessable();
-        $this->assertSame(1, $appointment->clientNotifications()->where('type', 'appt_cancelled')->count());
+        $this->assertSame(1, $appointment->clientNotifications()->where('type', 'appt_cancelled')->where('channel', 'whatsapp')->count());
+        $this->assertSame(1, $appointment->clientNotifications()->where('type', 'appt_cancelled')->where('channel', 'push')->count());
         $this->assertContains('13:00', Appointment::availableTimes($barber, '2026-11-19'));
         $this->get('/mis-servicios', ['X-Service-List' => '1'])->assertSeeInOrder(['Citas anteriores', 'Cancelada'])->assertDontSee('data-action="confirmar"', false);
         $this->postJson("/mis-servicios/cita/{$occupied->id}/cancelar")->assertNotFound();
@@ -320,7 +321,8 @@ class MyServicesTest extends TestCase
         $after = $queue->estimates($barber->id)[$third->id];
         $this->assertSame($before['ahead'] - 1, $after['ahead']);
         $this->assertTrue($after['start_at']->lt($before['start_at']));
-        $this->assertSame(1, $first->clientNotifications()->where('type', 'turn_cancelled')->count());
+        $this->assertSame(1, $first->clientNotifications()->where('type', 'turn_cancelled')->where('channel', 'whatsapp')->count());
+        $this->assertSame(1, $first->clientNotifications()->where('type', 'turn_cancelled')->where('channel', 'push')->count());
         $this->assertSame(1, StaffNotification::where('type', 'client_cancelled')->count());
         $this->get('/mis-servicios', ['X-Service-List' => '1'])->assertSeeInOrder(['1 persona antes de ti', 'Turnos anteriores', 'Anulado']);
         $second->update(['status' => 'atendiendo']);
