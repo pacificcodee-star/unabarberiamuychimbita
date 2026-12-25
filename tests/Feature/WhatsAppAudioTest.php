@@ -252,6 +252,52 @@ class WhatsAppAudioTest extends TestCase
         Http::assertNotSent(fn ($request) => str_contains($request->url(), '/message/sendText/'));
     }
 
+    public function test_audio_con_pedido_claro_inicia_reserva_aunque_haya_una_cancelacion_abierta(): void
+    {
+        $combo = Service::create(['name' => 'Combo completo', 'price' => 35000, 'duration_minutes' => 45, 'active' => true]);
+        $ronal = User::factory()->create(['name' => 'Ronal Preciado', 'role' => 'barbero', 'attention_mode' => 'llegada', 'active' => true]);
+        Cache::put('wa.bot.flow.573001234567', [
+            'step' => 'cancel_name',
+            'data' => ['kind' => 'any', 'tries' => 0],
+            'history' => [['step' => 'cancel', 'data' => []]],
+        ], now()->addMinutes(30));
+        $this->fakeApis('Quiero sacar un turno con el barbero Ronald Preciado con el servicio Combo Completo.');
+
+        $this->enviarAudio('AUD-CANCEL-ABIERTA')->assertOk();
+
+        $conversation = WhatsAppMessage::query()->where('evolution_id', 'AUD-CANCEL-ABIERTA')->firstOrFail()->conversation;
+        $flow = Cache::get('wa.bot.flow.'.$conversation->botIdentity());
+        $this->assertSame('book_name', $flow['step'] ?? null);
+        $this->assertSame('turno', $flow['data']['mode'] ?? null);
+        $this->assertSame($combo->id, $flow['data']['preferred_service_id'] ?? null);
+        $this->assertSame($ronal->id, $flow['data']['preferred_barber_id'] ?? null);
+
+        $reply = $conversation->messages()->where('direction', WhatsAppMessage::DIRECTION_OUT)->latest('id')->firstOrFail();
+        $this->assertStringContainsString('vamos a tomar tu turno', (string) $reply->body);
+
+        $this->postJson('/webhook/evolution', [
+            'event' => 'messages.upsert',
+            'instance' => 'barberia',
+            'apikey' => self::APIKEY,
+            'data' => [
+                'key' => ['remoteJid' => '573001234567@s.whatsapp.net', 'fromMe' => false, 'id' => 'TXT-CANCEL-ABIERTA'],
+                'pushName' => 'Ana',
+                'message' => ['conversation' => 'Andres moreno'],
+                'messageTimestamp' => now()->getTimestamp(),
+            ],
+        ])->assertOk();
+
+        $flow = Cache::get('wa.bot.flow.'.$conversation->botIdentity());
+        $this->assertSame('book_confirm', $flow['step'] ?? null);
+        $this->assertSame('Andres moreno', $flow['data']['client_name'] ?? null);
+
+        $reply = $conversation->messages()->where('direction', WhatsAppMessage::DIRECTION_OUT)->latest('id')->firstOrFail();
+        $this->assertStringContainsString('Revisa tu solicitud de turno', (string) $reply->body);
+        $this->assertStringContainsString('*Combo completo*', (string) $reply->body);
+        $this->assertStringContainsString('*Ronal Preciado*', (string) $reply->body);
+        $this->assertStringNotContainsString('No encontré', (string) $reply->body);
+    }
+
     // ------------------------------------------------------------------------------------------
     // Helpers
     // ------------------------------------------------------------------------------------------

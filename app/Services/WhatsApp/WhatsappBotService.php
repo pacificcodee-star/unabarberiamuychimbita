@@ -301,6 +301,17 @@ class WhatsappBotService
             return $this->back($conversation, $flow);
         }
 
+        // En los pasos que esperan un dato literal (nombre, dígitos), un pedido claro de reserva
+        // reinicia el flujo en vez de tomarse como nombre o como intento de cancelación.
+        if (in_array($step, ['book_name', 'cancel_name', 'cancel_verify'], true)
+            && $this->isExplicitBookingRequest($text)) {
+            $booking = $this->freeTextIntent($conversation, $text);
+
+            if ($booking !== null) {
+                return $booking;
+            }
+        }
+
         if (($flow['step'] ?? '') === 'book_name') {
             // Mientras pide el nombre solo se atienden pedidos claros (cancelar, asesor);
             // así "Hola, soy Ana Gómez" sigue contando como nombre.
@@ -412,7 +423,7 @@ class WhatsappBotService
             return $this->locationText();
         }
 
-        if (BotLanguage::has($t, ['precio', 'precios', 'cuanto cuesta', 'cuanto vale', 'cuanto sale', 'cuanto cobran', 'cuanto dura', 'cuanto tiempo', 'que incluye', 'valor', 'tarifa', 'tarifas', 'servicios', 'catalogo', 'que servicios'])) {
+        if (! $this->isExplicitBookingRequest($text) && BotLanguage::has($t, ['precio', 'precios', 'cuanto cuesta', 'cuanto vale', 'cuanto sale', 'cuanto cobran', 'cuanto dura', 'cuanto tiempo', 'que incluye', 'valor', 'tarifa', 'tarifas', 'servicios', 'catalogo', 'que servicios'])) {
             return $this->showServices($conversation);
         }
 
@@ -465,6 +476,57 @@ class WhatsappBotService
         }
 
         return null;
+    }
+
+    /** ¿El cliente pide una cita o turno nuevo con palabras claras (no una consulta ni un nombre)? */
+    private function isExplicitBookingRequest(string $text): bool
+    {
+        $t = BotLanguage::normalize($text);
+
+        if ($t === '' || BotLanguage::asksCancel($t)) {
+            return false;
+        }
+
+        if (! BotLanguage::wantsCita($t) && ! BotLanguage::wantsTurno($t)) {
+            return false;
+        }
+
+        if ($this->containsExact($t, [
+            'como voy', 'cuanto falta', 'estado de mi turno', 'estado de mi cita', 'en que puesto',
+            'cuantos faltan', 'que numero tengo', 'cuando me toca', 'cuando me atienden', 'falta mucho',
+            'cuanto demora', 'mi cita esta', 'mi turno esta', 'ya agende', 'ya reserve', 'ya tengo cita',
+            'ya tengo turno', 'ya saque cita', 'ya saque turno',
+            'precio', 'precios', 'cuanto cuesta', 'cuanto vale', 'cuanto sale', 'cuanto cobran', 'cuanto dura',
+            'cuanto tiempo', 'que incluye', 'valor', 'tarifa', 'tarifas',
+            'horario', 'horarios', 'a que hora', 'abren', 'cierran', 'atienden', 'hora de atencion', 'que horas',
+            'hasta que hora', 'desde que hora', 'ubicacion', 'direccion', 'donde quedan', 'donde estan', 'donde es',
+            'como llego', 'mapa',
+        ])) {
+            return false;
+        }
+
+        return BotLanguage::has($t, [
+            'agendar', 'agenda', 'agendame', 'reservar', 'reserva', 'reservame', 'sacar', 'pedir', 'tomar',
+            'separar', 'apartar', 'anotar', 'programar',
+            'quiero cita', 'quiero una cita', 'quiero turno', 'quiero un turno',
+            'necesito cita', 'necesito una cita', 'necesito turno', 'necesito un turno',
+            'me das cita', 'me das una cita', 'me das turno', 'me das un turno',
+            'nueva cita', 'nuevo turno', 'otra cita', 'otro turno',
+        ]);
+    }
+
+    /** @param list<string> $phrases */
+    private function containsExact(string $normalizedText, array $phrases): bool
+    {
+        foreach ($phrases as $phrase) {
+            $needle = BotLanguage::normalize($phrase);
+
+            if ($needle !== '' && preg_match('/(?<![a-z0-9])'.preg_quote($needle, '/').'(?![a-z0-9])/', $normalizedText) === 1) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** Texto libre dentro de un paso de reserva: nombres, "lo más pronto", fechas y horas con palabras. */
