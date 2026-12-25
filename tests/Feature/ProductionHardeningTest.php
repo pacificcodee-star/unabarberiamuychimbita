@@ -101,6 +101,54 @@ class ProductionHardeningTest extends TestCase
         $this->assertEqualsCanonicalizing(array_keys(Turn::STATUSES), array_keys(Turn::TRANSITIONS));
     }
 
+    public function test_a_stale_panel_response_does_not_duplicate_the_cancellation_already_made(): void
+    {
+        $barber = $this->barber();
+        $appointment = $this->appointment($barber, ['status' => 'pendiente', 'whatsapp_consent' => true]);
+        $stale = Appointment::query()->findOrFail($appointment->id);
+        $notifier = app(\App\Services\ClientNotifier::class);
+
+        // El bot cancela mientras la petición del panel ya traía la cita en estado pendiente.
+        $appointment->update(['status' => 'cancelada']);
+        $notifier->appointmentChanged($appointment->fresh(), [
+            'status' => 'pendiente', 'starts_at' => $appointment->startsAt(),
+        ]);
+        $notifier->flush();
+        $notices = fn () => \App\Models\ClientNotification::where('notifiable_type', $appointment->getMorphClass())
+            ->where('notifiable_id', $appointment->id)->where('type', 'appt_cancelled')->count();
+        $this->assertSame(2, $notices());
+
+        \Illuminate\Support\Facades\Route::bind('appointment', fn () => $stale);
+        $this->travel(2)->minutes();
+        $this->actingAs($this->admin())->patch(route('appointments.status', $stale), ['status' => 'cancelada'])
+            ->assertRedirect();
+
+        $this->assertSame('cancelada', $appointment->fresh()->status);
+        $this->assertSame(2, $notices());
+    }
+
+    public function test_repeating_the_cancellation_notice_does_not_send_it_twice(): void
+    {
+        $barber = $this->barber('llegada');
+        $turn = Turn::create([
+            'barber_id' => $barber->id, 'client_name' => 'Ana', 'client_phone' => '3001234567',
+            'whatsapp_consent' => true, 'turn_date' => now()->toDateString(), 'turn_number' => 1,
+            'status' => 'cancelado', 'finished_at' => now(),
+        ]);
+        $notifier = app(\App\Services\ClientNotifier::class);
+        $notices = fn () => \App\Models\ClientNotification::where('notifiable_type', $turn->getMorphClass())
+            ->where('notifiable_id', $turn->id)->where('type', 'turn_cancelled')->count();
+
+        $notifier->turnCancelled($turn);
+        $notifier->flush();
+        $this->assertSame(2, $notices());
+
+        $this->travel(2)->minutes();
+        $notifier->turnCancelled($turn->fresh());
+        $notifier->flush();
+        $this->assertSame(2, $notices());
+    }
+
     // --- Recuperación de contraseña -----------------------------------------------------------
 
     public function test_password_reset_link_is_only_sent_to_active_admins_and_does_not_reveal_accounts(): void

@@ -199,8 +199,8 @@ class AppointmentController extends Controller
         $data['service_price'] = ($data['service_id'] ?? null) ? Service::whereKey($data['service_id'])->value('price') : null;
         $this->ensureBarberHandlesAppointments((int) $data['barber_id']);
 
-        $before = ['status' => $appointment->status, 'starts_at' => $appointment->startsAt()];
-        $appointment = DB::transaction(function () use ($request, $appointment, $data) {
+        $before = [];
+        $appointment = DB::transaction(function () use ($request, $appointment, $data, &$before) {
             $barberId = (int) $appointment->barber_id;
             User::whereKey([$barberId, (int) $data['barber_id']])->orderBy('id')->lockForUpdate()->get();
             $current = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
@@ -215,6 +215,8 @@ class AppointmentController extends Controller
             if (! $current->canTransitionTo($data['status'])) {
                 throw ValidationException::withMessages(['status' => 'No se puede pasar una cita de "'.$current->statusLabel().'" a "'.Appointment::STATUSES[$data['status']].'".']);
             }
+
+            $before = ['status' => $current->status, 'starts_at' => $current->startsAt()];
 
             return Appointment::reserveSlot($data, $current, 'Ese horario ya está ocupado para el barbero seleccionado. Elige otra hora.');
         });
@@ -243,9 +245,9 @@ class AppointmentController extends Controller
             return back()->with('error', 'Esta cita ya fue atendida y no se puede modificar. Si fue un error, elimínala.');
         }
 
-        $before = ['status' => $appointment->status, 'starts_at' => $appointment->startsAt()];
+        $before = [];
         try {
-            $appointment = DB::transaction(function () use ($request, $appointment, $data) {
+            $appointment = DB::transaction(function () use ($request, $appointment, $data, &$before) {
                 $barberId = (int) $appointment->barber_id;
                 User::whereKey($barberId)->lockForUpdate()->first();
                 $current = Appointment::query()->lockForUpdate()->findOrFail($appointment->getKey());
@@ -260,6 +262,8 @@ class AppointmentController extends Controller
                 if (! $current->canTransitionTo($data['status'])) {
                     throw ValidationException::withMessages(['status' => 'No se puede pasar una cita de "'.$current->statusLabel().'" a "'.Appointment::STATUSES[$data['status']].'".']);
                 }
+
+                $before = ['status' => $current->status, 'starts_at' => $current->startsAt()];
 
                 if ($current->status === 'cancelada' && $data['status'] !== 'cancelada') {
                     Appointment::reserveSlot([

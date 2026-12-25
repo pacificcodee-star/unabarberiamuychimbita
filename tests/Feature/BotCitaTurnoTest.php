@@ -900,6 +900,115 @@ class BotCitaTurnoTest extends TestCase
         $this->assertSame('cancelado', $turno->fresh()->status);
     }
 
+    public function test_cita_cancelada_por_el_bot_no_se_duplica_si_el_panel_intenta_cancelarla(): void
+    {
+        config(['services.evolution.reply_delay_seconds' => 0, 'services.evolution.send_gap_ms' => 0]);
+        $cita = Appointment::create([
+            'barber_id' => $this->deCita->id, 'client_name' => 'Cliente Bot', 'client_phone' => '3001234567',
+            'appointment_date' => '2026-11-19', 'appointment_time' => '10:00:00', 'status' => 'confirmada', 'whatsapp_consent' => true,
+        ]);
+
+        $this->escribir('cancelar');
+        $this->escribir('Cliente Bot');
+        $this->escribir('1');
+        $this->assertSame('cancelada', $cita->fresh()->status);
+        $notices = fn () => ClientNotification::where('notifiable_type', $cita->getMorphClass())
+            ->where('notifiable_id', $cita->id)->where('type', 'appt_cancelled')->count();
+        $this->assertSame(2, $notices());
+        $this->assertSame(1, StaffNotification::where('type', 'client_cancelled')->count());
+
+        $admin = User::factory()->create(['role' => 'admin', 'active' => true]);
+        $this->actingAs($admin)->patch(route('appointments.status', $cita), ['status' => 'cancelada'])->assertRedirect();
+        $this->travel(2)->minutes();
+        $this->actingAs($admin)->put(route('appointments.update', $cita), [
+            'barber_id' => $this->deCita->id, 'service_id' => Service::firstOrFail()->id,
+            'client_name' => 'Cliente Bot', 'client_phone' => '3001234567',
+            'appointment_date' => '2026-11-19', 'appointment_time' => '10:00', 'status' => 'cancelada',
+        ])->assertRedirect();
+
+        $this->assertSame('cancelada', $cita->fresh()->status);
+        $this->assertSame(2, $notices());
+        $this->assertSame(1, StaffNotification::where('type', 'client_cancelled')->count());
+    }
+
+    public function test_cita_cancelada_por_el_panel_no_se_vuelve_a_cancelar_desde_el_bot(): void
+    {
+        config(['services.evolution.reply_delay_seconds' => 0, 'services.evolution.send_gap_ms' => 0]);
+        $cita = Appointment::create([
+            'barber_id' => $this->deCita->id, 'client_name' => 'Cliente Panel', 'client_phone' => '3001234567',
+            'appointment_date' => '2026-11-19', 'appointment_time' => '11:00:00', 'status' => 'confirmada', 'whatsapp_consent' => true,
+        ]);
+
+        $this->escribir('cancelar');
+        $this->assertStringContainsString('Confirmas que deseas cancelar', $this->escribir('Cliente Panel'));
+
+        $admin = User::factory()->create(['role' => 'admin', 'active' => true]);
+        $this->actingAs($admin)->patch(route('appointments.status', $cita), ['status' => 'cancelada'])->assertRedirect();
+        $this->assertSame('cancelada', $cita->fresh()->status);
+        $notices = fn () => ClientNotification::where('notifiable_type', $cita->getMorphClass())
+            ->where('notifiable_id', $cita->id)->where('type', 'appt_cancelled')->count();
+        $this->assertSame(2, $notices());
+        $this->assertSame(0, StaffNotification::where('type', 'client_cancelled')->count());
+
+        $respuesta = $this->escribir('1');
+        $this->assertStringContainsString('ya no se puede cancelar', $respuesta);
+        $this->assertSame('cancelada', $cita->fresh()->status);
+        $this->assertSame(2, $notices());
+        $this->assertSame(0, StaffNotification::where('type', 'client_cancelled')->count());
+    }
+
+    public function test_turno_cancelado_por_el_bot_no_se_duplica_si_el_panel_intenta_cancelarlo(): void
+    {
+        config(['services.evolution.reply_delay_seconds' => 0, 'services.evolution.send_gap_ms' => 0]);
+        $turno = app(TurnService::class)->createFor($this->deTurno, [
+            'service_id' => Service::firstOrFail()->id, 'client_name' => 'Turno Bot',
+            'client_phone' => '3001234567', 'whatsapp_consent' => true,
+        ], notify: false, advanceQueue: false);
+
+        $this->escribir('cancelar');
+        $this->escribir('Turno Bot');
+        $this->escribir('1');
+        $this->assertSame('cancelado', $turno->fresh()->status);
+        $notices = fn () => ClientNotification::where('notifiable_type', $turno->getMorphClass())
+            ->where('notifiable_id', $turno->id)->where('type', 'turn_cancelled')->count();
+        $this->assertSame(2, $notices());
+        $this->assertSame(1, StaffNotification::where('type', 'client_cancelled')->count());
+
+        $admin = User::factory()->create(['role' => 'admin', 'active' => true]);
+        $this->travel(2)->minutes();
+        $this->actingAs($admin)->patch(route('turns.status', $turno), ['status' => 'cancelado'])->assertRedirect();
+
+        $this->assertSame('cancelado', $turno->fresh()->status);
+        $this->assertSame(2, $notices());
+        $this->assertSame(1, StaffNotification::where('type', 'client_cancelled')->count());
+    }
+
+    public function test_turno_cancelado_por_el_panel_no_se_vuelve_a_cancelar_desde_el_bot(): void
+    {
+        config(['services.evolution.reply_delay_seconds' => 0, 'services.evolution.send_gap_ms' => 0]);
+        $turno = app(TurnService::class)->createFor($this->deTurno, [
+            'service_id' => Service::firstOrFail()->id, 'client_name' => 'Turno Panel',
+            'client_phone' => '3001234567', 'whatsapp_consent' => true,
+        ], notify: false, advanceQueue: false);
+
+        $this->escribir('cancelar');
+        $this->assertStringContainsString('Confirmas que deseas cancelar', $this->escribir('Turno Panel'));
+
+        $admin = User::factory()->create(['role' => 'admin', 'active' => true]);
+        $this->actingAs($admin)->patch(route('turns.status', $turno), ['status' => 'cancelado'])->assertRedirect();
+        $this->assertSame('cancelado', $turno->fresh()->status);
+        $notices = fn () => ClientNotification::where('notifiable_type', $turno->getMorphClass())
+            ->where('notifiable_id', $turno->id)->where('type', 'turn_cancelled')->count();
+        $this->assertSame(2, $notices());
+        $this->assertSame(0, StaffNotification::where('type', 'client_cancelled')->count());
+
+        $respuesta = $this->escribir('1');
+        $this->assertStringContainsString('ya no se puede cancelar', $respuesta);
+        $this->assertSame('cancelado', $turno->fresh()->status);
+        $this->assertSame(2, $notices());
+        $this->assertSame(0, StaffNotification::where('type', 'client_cancelled')->count());
+    }
+
     public function test_whatsapp_no_puede_cancelar_ni_modificar_una_cita_con_llegada_verificada(): void
     {
         $service = Service::firstOrFail();

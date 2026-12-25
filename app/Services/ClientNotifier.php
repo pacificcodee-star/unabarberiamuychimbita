@@ -381,6 +381,10 @@ class ClientNotifier
     /** Confirmación de cancelación de turno, la pida el cliente o la barbería. */
     public function turnCancelled(Turn $turn): void
     {
+        if ($turn->status !== 'cancelado') {
+            return;
+        }
+
         $this->cancelPending($turn);
         $this->queue(
             $turn,
@@ -388,7 +392,7 @@ class ClientNotifier
             'Turno '.$this->number($turn).' cancelado',
             $this->cancellationBody($turn),
             ttlMinutes: (int) config('notificaciones.ttl_minutes.change', 120),
-            stamp: now()->format('YmdHi'),
+            stamp: ($turn->finished_at ?? now())->format('YmdHis'),
         );
     }
 
@@ -489,8 +493,9 @@ class ClientNotifier
             $this->cancelPending($appointment, except: ['survey_invite']);
 
             if ($to === 'cancelada' && $from !== 'cancelada') {
+                $cancelStamp = ($appointment->updated_at ?? now())->format('YmdHis');
                 $this->queue($appointment, 'appt_cancelled', 'Cita cancelada', $this->cancellationBody($appointment),
-                    ttlMinutes: $ttl, stamp: $stamp, only: $only, pushBody: $short.'. Si quieres, agenda otra cita.');
+                    ttlMinutes: $ttl, stamp: $cancelStamp, only: $only, pushBody: $short.'. Si quieres, agenda otra cita.');
             } elseif ($to === 'atendida' && $from !== 'atendida') {
                 $this->serviceThanks($appointment);
             }
