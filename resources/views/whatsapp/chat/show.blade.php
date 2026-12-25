@@ -271,7 +271,8 @@
     .is-out .ios-bubble::before { right: -7px; background: #d9fdd3; clip-path: polygon(0 0, 100% 0, 0 100%); }
     .ios-text { white-space: pre-wrap; }
     .ios-media { color: #667781; }
-    .ios-audio { display: block; width: min(230px, 100%); height: 36px; margin: 0 0 2px; }
+    .ios-bubble.has-audio { width: min(260px, 82%); }
+    .ios-audio { display: block; width: 100%; height: 40px; margin: 0 0 2px; }
     .ios-image-link { display: block; width: min(230px, 100%); border-radius: 8px; overflow: hidden; background: rgba(11, 20, 26, .05); }
     .ios-image { display: block; width: 100%; height: auto; max-height: 300px; object-fit: cover; }
     .ios-caption { display: block; margin-top: 5px; }
@@ -381,6 +382,7 @@
             }
 
             const signature = (m) => [m.type || '', m.audio_url || '', m.image_url || ''].join('|');
+            const bubbleClass = (m) => 'ios-bubble' + (m.type === 'audio' && m.audio_url ? ' has-audio' : '');
 
             function bubbleHtml(m) {
                 if (m.type === 'audio') {
@@ -416,7 +418,7 @@
                 row.dataset.chatMessage = Number(m.id);
                 row.dataset.updatedAt = m.updated_at || '';
                 row.dataset.signature = signature(m);
-                row.innerHTML = '<div class="ios-bubble">' + bubbleHtml(m) + metaHtml(m) + '</div>';
+                row.innerHTML = '<div class="' + bubbleClass(m) + '">' + bubbleHtml(m) + metaHtml(m) + '</div>';
                 return row;
             }
 
@@ -468,7 +470,7 @@
                     const out = m.direction === 'out';
                     row.className = 'ios-row ' + (out ? 'is-out' : 'is-in');
                     row.dataset.signature = signature(m);
-                    row.innerHTML = '<div class="ios-bubble">' + bubbleHtml(m) + metaHtml(m) + '</div>';
+                    row.innerHTML = '<div class="' + bubbleClass(m) + '">' + bubbleHtml(m) + metaHtml(m) + '</div>';
 
                     const audio = row.querySelector('audio');
                     if (audio && src && audio.getAttribute('src') === src) {

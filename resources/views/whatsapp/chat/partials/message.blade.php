@@ -8,7 +8,7 @@
     <div class="ios-day" data-day="{{ $day }}"><span>{{ $message->created_at->isToday() ? 'Hoy' : ($message->created_at->isYesterday() ? 'Ayer' : $message->created_at->locale('es')->translatedFormat('j \d\e F')) }}</span></div>
 @endif
 <div class="ios-row {{ $incoming ? 'is-in' : 'is-out' }}" data-chat-message="{{ $message->id }}" data-updated-at="{{ $message->updated_at?->toIso8601String() }}" data-signature="{{ $message->type }}|{{ $message->audioUrl() }}|{{ $message->imageUrl() }}">
-    <div class="ios-bubble">
+    <div class="ios-bubble{{ $message->type === 'audio' && $message->audioUrl() ? ' has-audio' : '' }}">
         @if($message->type === 'audio')
             @if($message->audioUrl())
                 <audio class="ios-audio" controls preload="metadata" aria-label="Nota de voz" src="{{ $message->audioUrl() }}"></audio>

@@ -125,6 +125,7 @@ class WhatsAppAudioTest extends TestCase
         $this->actingAs($admin)->get(route('whatsapp.chat.show', $conversation))
             ->assertOk()
             ->assertSee('ios-audio', false)
+            ->assertSee('ios-bubble has-audio', false)
             ->assertSee($url, false)
             ->assertDontSee('Quiero un turno');
 
