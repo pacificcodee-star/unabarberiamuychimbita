@@ -11,7 +11,22 @@
     <div class="ios-bubble{{ $message->type === 'audio' && $message->audioUrl() ? ' has-audio' : '' }}">
         @if($message->type === 'audio')
             @if($message->audioUrl())
-                <audio class="ios-audio" controls preload="metadata" aria-label="Nota de voz" src="{{ $message->audioUrl() }}"></audio>
+                <div class="wa-audio ios-audio" data-wa-audio data-seed="{{ $message->id }}">
+                    <audio class="wa-audio-el" preload="metadata" src="{{ $message->audioUrl() }}"></audio>
+                    <span class="wa-audio-side">
+                        <span class="wa-audio-avatar" aria-hidden="true"><i class="bi bi-person-fill"></i><span class="wa-audio-mic"><i class="bi bi-mic-fill"></i></span></span>
+                        <button type="button" class="wa-audio-speed" aria-label="Cambiar velocidad de reproducción">1x</button>
+                    </span>
+                    <button type="button" class="wa-audio-toggle" aria-label="Reproducir nota de voz"><i class="bi bi-play-fill" aria-hidden="true"></i></button>
+                    <div class="wa-audio-main">
+                        <div class="wa-audio-wave" role="slider" tabindex="0" aria-label="Posición de la nota de voz" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                            <span class="wa-audio-bars" aria-hidden="true"></span>
+                            <span class="wa-audio-bars is-progress" aria-hidden="true"></span>
+                            <span class="wa-audio-thumb" aria-hidden="true"></span>
+                        </div>
+                        <span class="wa-audio-time">--:--</span>
+                    </div>
+                </div>
             @else
                 <em class="ios-text ios-media">[nota de voz]</em>
             @endif

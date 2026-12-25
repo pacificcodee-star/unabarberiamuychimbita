@@ -126,6 +126,10 @@ class WhatsAppAudioTest extends TestCase
             ->assertOk()
             ->assertSee('ios-audio', false)
             ->assertSee('ios-bubble has-audio', false)
+            ->assertSee('data-wa-audio', false)
+            ->assertSee('wa-audio-avatar', false)
+            ->assertSee('wa-audio-wave', false)
+            ->assertSee('wa-audio-speed', false)
             ->assertSee($url, false)
             ->assertDontSee('Quiero un turno');
 

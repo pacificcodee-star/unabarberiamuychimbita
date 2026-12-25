@@ -271,12 +271,42 @@
     .is-out .ios-bubble::before { right: -7px; background: #d9fdd3; clip-path: polygon(0 0, 100% 0, 0 100%); }
     .ios-text { white-space: pre-wrap; }
     .ios-media { color: #667781; }
-    .ios-bubble.has-audio { width: min(260px, 82%); }
-    .ios-audio { display: block; width: 100%; height: 40px; margin: 0 0 2px; }
+    .ios-bubble.has-audio { width: min(280px, 86%); max-width: 86%; padding: 6px 8px 5px; }
+    .wa-audio {
+        --wa-bars: rgba(17, 27, 33, .2);
+        --wa-bars-played: #1daa61;
+        --wa-thumb: #1daa61;
+        --wa-play: #54656f;
+        --wa-time: #667781;
+        --wa-speed-bg: rgba(17, 27, 33, .1);
+        --wa-speed-text: #111b21;
+        display: flex; align-items: center; gap: 5px;
+    }
+    .is-out .wa-audio { --wa-bars-played: #008069; --wa-thumb: #008069; --wa-play: #008069; }
+    .wa-audio-side { position: relative; flex: none; display: grid; place-items: center; width: 36px; height: 36px; }
+    .wa-audio-avatar { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: #8f5f45; color: #f2dfd2; font-size: 22px; line-height: 1; }
+    .wa-audio-mic { position: absolute; right: -3px; bottom: -2px; color: #54656f; font-size: 12px; line-height: 1; text-shadow: 0 0 2px #fff; }
+    .wa-audio-speed { display: none; align-items: center; justify-content: center; min-width: 36px; height: 22px; padding: 0 5px; border: 0; border-radius: 999px; background: var(--wa-speed-bg); color: var(--wa-speed-text); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1; cursor: pointer; }
+    .wa-audio.is-started .wa-audio-avatar { display: none; }
+    .wa-audio.is-started .wa-audio-speed { display: inline-flex; }
+    .wa-audio-toggle { flex: none; display: grid; place-items: center; width: 26px; height: 32px; padding: 0; border: 0; background: transparent; color: var(--wa-play); font-size: 24px; line-height: 1; cursor: pointer; }
+    .wa-audio-toggle:hover { opacity: .78; }
+    .wa-audio-toggle:focus-visible, .wa-audio-speed:focus-visible, .wa-audio-wave:focus-visible { outline: 2px solid #25d366; outline-offset: 2px; border-radius: 6px; }
+    .wa-audio-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
+    .wa-audio-wave { position: relative; height: 24px; cursor: pointer; touch-action: none; }
+    .wa-audio-bars { position: absolute; inset: 0; display: flex; align-items: center; justify-content: space-between; gap: 2px; pointer-events: none; }
+    .wa-audio-bars i { flex: 1 1 0; min-width: 2px; max-width: 4px; border-radius: 999px; background: var(--wa-bars); }
+    .wa-audio-bars.is-progress { clip-path: inset(0 calc(100% - var(--wa-progress, 0%)) 0 0); }
+    .wa-audio-bars.is-progress i { background: var(--wa-bars-played); }
+    .wa-audio-thumb { position: absolute; left: var(--wa-progress, 0%); top: 50%; width: 11px; height: 11px; border-radius: 50%; background: var(--wa-thumb); transform: translate(-50%, -50%); opacity: 0; pointer-events: none; }
+    .wa-audio.is-started .wa-audio-thumb { opacity: 1; }
+    .wa-audio-time { color: var(--wa-time); font-size: 11px; font-variant-numeric: tabular-nums; line-height: 1; }
+    .wa-audio-el { display: none; }
     .ios-image-link { display: block; width: min(230px, 100%); border-radius: 8px; overflow: hidden; background: rgba(11, 20, 26, .05); }
     .ios-image { display: block; width: 100%; height: auto; max-height: 300px; object-fit: cover; }
     .ios-caption { display: block; margin-top: 5px; }
     .ios-meta { float: right; display: inline-flex; align-items: center; gap: 3px; margin: 8px 0 -4px 10px; color: #667781; font-size: 11px; line-height: 1; white-space: nowrap; }
+    .ios-bubble.has-audio .ios-meta { position: absolute; right: 8px; bottom: 5px; float: none; margin: 0; }
     .ios-ticks { font-size: 15px; line-height: 1; }
     .ios-ticks.is-read { color: #53bdeb; }
     .ios-ticks.is-failed { color: #e0245e; font-size: 12px; }
@@ -314,6 +344,8 @@
     html.admin-dark .is-in .ios-bubble, html.admin-dark .is-in .ios-bubble::before { background: #202c33; }
     html.admin-dark .is-out .ios-bubble, html.admin-dark .is-out .ios-bubble::before { background: #005c4b; }
     html.admin-dark .ios-meta, html.admin-dark .ios-contact small, html.admin-dark .ios-media { color: #8696a0; }
+    html.admin-dark .wa-audio { --wa-bars: rgba(233, 237, 239, .36); --wa-bars-played: #e9edef; --wa-thumb: #e9edef; --wa-play: #e9edef; --wa-time: rgba(233, 237, 239, .82); --wa-speed-bg: rgba(11, 20, 26, .55); --wa-speed-text: #e9edef; }
+    html.admin-dark .wa-audio-mic { color: #e9edef; text-shadow: 0 0 2px rgba(0, 0, 0, .55); }
     html.admin-dark .ios-image-link { background: rgba(255, 255, 255, .06); }
     html.admin-dark .ios-day span, html.admin-dark .ios-empty { background: #182229; color: #8696a0; }
     html.admin-dark .ios-notice { background: #182229; color: #ffd279; }
@@ -383,12 +415,168 @@
 
             const signature = (m) => [m.type || '', m.audio_url || '', m.image_url || ''].join('|');
             const bubbleClass = (m) => 'ios-bubble' + (m.type === 'audio' && m.audio_url ? ' has-audio' : '');
+            const audioSpeeds = [1, 1.5, 2];
+
+            const audioWaveBars = (seed) => {
+                let state = (Math.abs(Number(seed) || 1) * 2654435761) >>> 0 || 1;
+                let bars = '';
+                for (let i = 0; i < 30; i++) {
+                    state ^= state << 13;
+                    state ^= state >>> 17;
+                    state ^= state << 5;
+                    const r = ((state >>> 0) % 100) / 100;
+                    const height = r < .22 ? 12 : Math.round(30 + r * 70);
+                    bars += '<i style="height:' + height + '%"></i>';
+                }
+                return bars;
+            };
+
+            const audioClock = (seconds) => {
+                if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
+                const total = Math.floor(seconds);
+                return Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0');
+            };
+
+            const audioHtml = (m) => m.audio_url
+                ? '<div class="wa-audio ios-audio" data-wa-audio data-seed="' + esc(m.id) + '">'
+                    + '<audio class="wa-audio-el" preload="metadata" src="' + esc(m.audio_url) + '"></audio>'
+                    + '<span class="wa-audio-side">'
+                    + '<span class="wa-audio-avatar" aria-hidden="true"><i class="bi bi-person-fill"></i><span class="wa-audio-mic"><i class="bi bi-mic-fill"></i></span></span>'
+                    + '<button type="button" class="wa-audio-speed" aria-label="Cambiar velocidad de reproducción">1x</button>'
+                    + '</span>'
+                    + '<button type="button" class="wa-audio-toggle" aria-label="Reproducir nota de voz"><i class="bi bi-play-fill" aria-hidden="true"></i></button>'
+                    + '<div class="wa-audio-main">'
+                    + '<div class="wa-audio-wave" role="slider" tabindex="0" aria-label="Posición de la nota de voz" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">'
+                    + '<span class="wa-audio-bars" aria-hidden="true"></span>'
+                    + '<span class="wa-audio-bars is-progress" aria-hidden="true"></span>'
+                    + '<span class="wa-audio-thumb" aria-hidden="true"></span>'
+                    + '</div>'
+                    + '<span class="wa-audio-time">--:--</span>'
+                    + '</div>'
+                    + '</div>'
+                : '<em class="ios-text ios-media">[nota de voz]</em>';
+
+            function setupAudioPlayers(root = document) {
+                root.querySelectorAll('[data-wa-audio]:not([data-ready])').forEach((player) => {
+                    const audio = player.querySelector('.wa-audio-el');
+                    const toggle = player.querySelector('.wa-audio-toggle');
+                    const speed = player.querySelector('.wa-audio-speed');
+                    const wave = player.querySelector('.wa-audio-wave');
+                    const clock = player.querySelector('.wa-audio-time');
+                    if (!audio || !toggle || !speed || !wave || !clock) return;
+
+                    player.dataset.ready = '1';
+                    const bars = audioWaveBars(player.dataset.seed);
+                    wave.querySelectorAll('.wa-audio-bars').forEach((layer) => { layer.innerHTML = bars; });
+
+                    const duration = () => (Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0);
+                    const setProgress = (ratio) => {
+                        const percent = Math.min(100, Math.max(0, ratio * 100));
+                        wave.style.setProperty('--wa-progress', percent.toFixed(2) + '%');
+                        wave.setAttribute('aria-valuenow', String(Math.round(percent)));
+                    };
+                    const paint = () => {
+                        const total = duration();
+                        const started = player.classList.contains('is-started');
+                        setProgress(started && total ? audio.currentTime / total : 0);
+                        clock.textContent = audioClock(started ? audio.currentTime : (total || NaN));
+                        wave.setAttribute('aria-valuetext', clock.textContent);
+                    };
+                    const setPlaying = (playing) => {
+                        player.classList.toggle('is-playing', playing);
+                        toggle.querySelector('i').className = 'bi ' + (playing ? 'bi-pause-fill' : 'bi-play-fill');
+                        toggle.setAttribute('aria-label', playing ? 'Pausar nota de voz' : 'Reproducir nota de voz');
+                    };
+                    const seekTo = (ratio) => {
+                        const total = duration();
+                        if (!total) return;
+                        const clamped = Math.min(1, Math.max(0, ratio));
+                        audio.currentTime = clamped * total;
+                        if (clamped > 0) player.classList.add('is-started');
+                        setProgress(clamped);
+                        clock.textContent = audioClock(player.classList.contains('is-started') ? audio.currentTime : total);
+                        wave.setAttribute('aria-valuetext', clock.textContent);
+                    };
+
+                    toggle.addEventListener('click', () => {
+                        if (audio.paused) audio.play().catch(() => {});
+                        else audio.pause();
+                    });
+                    speed.addEventListener('click', (event) => {
+                        event.stopPropagation();
+                        const index = audioSpeeds.indexOf(audio.playbackRate);
+                        const next = audioSpeeds[(index + 1) % audioSpeeds.length];
+                        audio.playbackRate = next;
+                        speed.textContent = next + 'x';
+                        speed.setAttribute('aria-label', 'Cambiar velocidad de reproducción (' + next + 'x)');
+                    });
+
+                    let dragging = false;
+                    const seekAtPointer = (event) => {
+                        const rect = wave.getBoundingClientRect();
+                        if (!rect.width) return;
+                        seekTo((event.clientX - rect.left) / rect.width);
+                    };
+                    wave.addEventListener('pointerdown', (event) => {
+                        if (!duration()) return;
+                        dragging = true;
+                        seekAtPointer(event);
+                        if (audio.paused) audio.play().catch(() => {});
+                        try { wave.setPointerCapture?.(event.pointerId); } catch (error) {}
+                        event.preventDefault();
+                    });
+                    wave.addEventListener('pointermove', (event) => {
+                        if (dragging) seekAtPointer(event);
+                    });
+                    const endDrag = (event) => {
+                        if (!dragging) return;
+                        dragging = false;
+                        try { wave.releasePointerCapture?.(event.pointerId); } catch (error) {}
+                    };
+                    wave.addEventListener('pointerup', endDrag);
+                    wave.addEventListener('pointercancel', endDrag);
+                    wave.addEventListener('keydown', (event) => {
+                        const total = duration();
+                        if (!total) return;
+                        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                            const delta = event.key === 'ArrowLeft' ? -5 : 5;
+                            seekTo((audio.currentTime + delta) / total);
+                            event.preventDefault();
+                        } else if (event.key === ' ' || event.key === 'Enter') {
+                            toggle.click();
+                            event.preventDefault();
+                        }
+                    });
+
+                    audio.addEventListener('play', () => {
+                        box.querySelectorAll('.wa-audio-el').forEach((other) => {
+                            if (other !== audio && !other.paused) other.pause();
+                        });
+                        player.classList.add('is-started');
+                        setPlaying(true);
+                        paint();
+                    });
+                    audio.addEventListener('pause', () => {
+                        if (audio.ended) return;
+                        setPlaying(false);
+                        paint();
+                    });
+                    audio.addEventListener('ended', () => {
+                        setPlaying(false);
+                        player.classList.remove('is-started');
+                        try { audio.currentTime = 0; } catch (error) {}
+                        paint();
+                    });
+                    audio.addEventListener('loadedmetadata', paint);
+                    audio.addEventListener('durationchange', paint);
+                    audio.addEventListener('timeupdate', paint);
+                    paint();
+                });
+            }
 
             function bubbleHtml(m) {
                 if (m.type === 'audio') {
-                    return m.audio_url
-                        ? '<audio class="ios-audio" controls preload="metadata" aria-label="Nota de voz" src="' + esc(m.audio_url) + '"></audio>'
-                        : '<em class="ios-text ios-media">[nota de voz]</em>';
+                    return audioHtml(m);
                 }
                 if (m.type === 'image') {
                     let html = m.image_url
@@ -419,6 +607,7 @@
                 row.dataset.updatedAt = m.updated_at || '';
                 row.dataset.signature = signature(m);
                 row.innerHTML = '<div class="' + bubbleClass(m) + '">' + bubbleHtml(m) + metaHtml(m) + '</div>';
+                setupAudioPlayers(row);
                 return row;
             }
 
@@ -463,20 +652,31 @@
                     row.dataset.updatedAt = m.updated_at || '';
                     if (row.dataset.signature === signature(m)) continue;
 
-                    const oldAudio = row.querySelector('audio');
+                    const oldAudio = row.querySelector('.wa-audio-el');
                     const src = oldAudio?.getAttribute('src') || null;
                     const wasPlaying = oldAudio ? !oldAudio.paused : false;
                     const at = oldAudio ? oldAudio.currentTime : 0;
+                    const rate = oldAudio ? oldAudio.playbackRate : 1;
                     const out = m.direction === 'out';
                     row.className = 'ios-row ' + (out ? 'is-out' : 'is-in');
                     row.dataset.signature = signature(m);
                     row.innerHTML = '<div class="' + bubbleClass(m) + '">' + bubbleHtml(m) + metaHtml(m) + '</div>';
+                    setupAudioPlayers(row);
 
-                    const audio = row.querySelector('audio');
+                    const audio = row.querySelector('.wa-audio-el');
                     if (audio && src && audio.getAttribute('src') === src) {
+                        const player = audio.closest('[data-wa-audio]');
+                        const speed = player?.querySelector('.wa-audio-speed');
                         try {
+                            audio.playbackRate = rate;
+                            if (speed) {
+                                speed.textContent = rate + 'x';
+                                speed.setAttribute('aria-label', 'Cambiar velocidad de reproducción (' + rate + 'x)');
+                            }
                             audio.currentTime = at;
+                            if (at > 0) player?.classList.add('is-started');
                             if (wasPlaying) audio.play().catch(() => {});
+                            audio.dispatchEvent(new Event('timeupdate'));
                         } catch (e) {}
                     }
                 }
@@ -649,6 +849,7 @@
                     openLive();
                 }
             });
+            setupAudioPlayers(box);
             refreshNow();
             openLive();
         })();
