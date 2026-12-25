@@ -882,6 +882,24 @@ class BotCitaTurnoTest extends TestCase
         $this->assertSame('cancelada', $cita->fresh()->status);
     }
 
+    public function test_cancelar_encuentra_la_reserva_aunque_el_nombre_llegue_con_tilde_mayusculas_y_punto(): void
+    {
+        // La nota de voz se transcribe como "Andrés Moreno." y la reserva se hizo con "Andres moreno".
+        $turno = app(TurnService::class)->createFor($this->deTurno, [
+            'client_name' => 'Andres moreno', 'client_phone' => '3001234567',
+        ]);
+
+        $pregunta = $this->escribir('cancelar');
+        $this->assertStringContainsString('nombre y apellido', $pregunta);
+
+        $respuesta = $this->escribir('Andrés Moreno.');
+        $this->assertStringNotContainsString('No encontré', $respuesta);
+        $this->assertStringContainsString('Confirmas que deseas cancelar', $respuesta);
+
+        $this->escribir('1');
+        $this->assertSame('cancelado', $turno->fresh()->status);
+    }
+
     public function test_whatsapp_no_puede_cancelar_ni_modificar_una_cita_con_llegada_verificada(): void
     {
         $service = Service::firstOrFail();

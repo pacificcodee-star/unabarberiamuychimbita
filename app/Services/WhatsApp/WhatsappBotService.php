@@ -2932,23 +2932,23 @@ class WhatsappBotService
 
     /**
      * Citas activas (de hoy en adelante) y turnos de hoy a ese nombre.
-     * Compara sin tildes ni mayúsculas, y vale si el nombre de la reserva contiene todas las palabras escritas.
+     * Compara sin tildes, mayúsculas ni signos, y vale si el nombre de la reserva contiene todas las palabras escritas.
      *
      * @return array<int, array{kind: string, id: int}>
      */
     private function bookingsByName(string $name, string $kind): array
     {
-        $words = array_values(array_filter(explode(' ', $this->normalize($name)), fn ($w) => mb_strlen($w) >= 2));
+        $words = $this->nameWords($name);
 
         if ($words === []) {
             return [];
         }
 
         $matchesName = function (?string $candidate) use ($words): bool {
-            $haystack = ' '.$this->normalize((string) $candidate).' ';
+            $candidateWords = $this->nameWords((string) $candidate);
 
             foreach ($words as $word) {
-                if (! str_contains($haystack, ' '.$word.' ')) {
+                if (! in_array($word, $candidateWords, true)) {
                     return false;
                 }
             }
@@ -3830,7 +3830,9 @@ class WhatsappBotService
         }
 
         $name = preg_replace("/[^\\p{L}\\p{M}\\s'’.-]+/u", '', $text) ?? '';
-        $name = trim((string) preg_replace('/\s+/u', ' ', $name));
+        $parts = preg_split('/\s+/u', $name, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $parts = array_map(fn (string $part) => (string) preg_replace("/^['’.-]+|['’.-]+$/u", '', $part), $parts);
+        $name = implode(' ', array_filter($parts, fn (string $part) => $part !== ''));
 
         if ($name === '' || mb_strlen($name, 'UTF-8') > 60) {
             return null;
@@ -3951,6 +3953,14 @@ class WhatsappBotService
     private function normalize(string $text): string
     {
         return trim((string) Str::of(Str::ascii(mb_strtolower($text, 'UTF-8'), 'UTF-8'))->squish());
+    }
+
+    /** Palabras comparables de un nombre: minúsculas, sin tildes, signos ni palabras de una letra. */
+    private function nameWords(string $text): array
+    {
+        preg_match_all('/[\p{L}\p{N}]+/u', $this->normalize($text), $matches);
+
+        return array_values(array_filter($matches[0] ?? [], fn (string $word) => mb_strlen($word, 'UTF-8') >= 2));
     }
 
     /** "Confirmo", "quiero confirmar", "asisto"… sin un "no" delante ("no confirmo", "no asisto"). */
