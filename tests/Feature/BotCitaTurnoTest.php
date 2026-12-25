@@ -263,9 +263,9 @@ class BotCitaTurnoTest extends TestCase
     {
         $reply = $this->escribir('Vincular historial');
         $this->assertStringContainsString('enlace privado', $reply);
-        $this->assertSame(1, preg_match('~https?://\S+/whatsapp/conectar/[A-Za-z0-9]{48}$~', $reply, $link));
+        $this->assertSame(1, preg_match('~https://unabarberiamuychimbita\.tech/mis-servicios/whatsapp/conectar/[A-Za-z0-9]{48}$~', $reply, $link));
 
-        return $link[0];
+        return (string) parse_url($link[0], PHP_URL_PATH);
     }
 
     public function test_agendar_cita_solo_muestra_barberos_de_cita(): void

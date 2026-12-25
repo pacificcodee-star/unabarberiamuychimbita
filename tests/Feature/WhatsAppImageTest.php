@@ -256,6 +256,8 @@ class WhatsAppImageTest extends TestCase
             return ($body['model'] ?? null) === 'openai/gpt-oss-20b'
                 && str_contains($system, 'Corte')
                 && str_contains($system, '20.000')
+                && str_contains($system, 'https://unabarberiamuychimbita.tech/reservar')
+                && str_contains($system, 'podemos hacer ese corte con un diseño muy similar')
                 && str_contains($last, 'cabello graso');
         });
 
@@ -291,6 +293,24 @@ class WhatsAppImageTest extends TestCase
         $this->assertSame('assistant', $messages[2]['role'] ?? null);
         $this->assertStringContainsString('¿Te gustaría agendarlo?', (string) ($messages[2]['content'] ?? ''));
         $this->assertStringContainsString('tipo de cara', (string) end($messages)['content']);
+    }
+
+    public function test_los_enlaces_de_la_ia_siempre_usan_el_dominio_oficial(): void
+    {
+        $this->fakeApis(chatReply: 'Puedes reservar aquí: http://localhost:8000/reservar o en www.unabarberiamuychimbita.tech/reservar. También en http://unabarberiamuychimbita.tech/servicios y https://google.com/maps.');
+
+        $this->enviarTexto('¿Qué me recomiendas para el cuidado del cabello graso?')->assertOk();
+
+        $conversation = WhatsAppConversation::query()->where('phone', '573001234567')->firstOrFail();
+        $reply = $conversation->messages()->where('direction', WhatsAppMessage::DIRECTION_OUT)->latest('id')->firstOrFail();
+        $body = (string) $reply->body;
+
+        $this->assertStringContainsString('https://unabarberiamuychimbita.tech/reservar', $body);
+        $this->assertStringContainsString('https://unabarberiamuychimbita.tech/servicios', $body);
+        $this->assertStringNotContainsString('localhost', $body);
+        $this->assertStringNotContainsString('www.unabarberiamuychimbita.tech', $body);
+        $this->assertStringNotContainsString('http://unabarberiamuychimbita.tech', $body);
+        $this->assertStringContainsString('https://google.com/maps', $body);
     }
 
     public function test_si_la_ia_responde_mal_el_bot_sigue_con_el_menu(): void

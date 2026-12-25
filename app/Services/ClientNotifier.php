@@ -9,6 +9,7 @@ use App\Models\Turn;
 use App\Support\AppointmentMessages;
 use App\Support\AttendanceConfirmation;
 use App\Support\KeycapNumber;
+use App\Support\SiteUrl;
 use App\Support\TurnMessages;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
@@ -333,7 +334,7 @@ class ClientNotifier
             $this->cancelPending($subject, self::ARRIVAL_TYPES);
         }
         $name = $this->firstName($subject->client_name);
-        $url = rtrim((string) config('app.url'), '/').'/';
+        $url = SiteUrl::root();
 
         $body = '¡Gracias por tu visita'.($name !== '' ? ', '.$name : '').'! 💈'."\n\n"
             .'Fue un gusto atenderte en '.$this->brand().'. Esperamos que disfrutes tu nuevo estilo.'."\n\n"
@@ -355,7 +356,7 @@ class ClientNotifier
         $this->cancelPending($subject);
         $isTurn = $subject instanceof Turn;
         $name = $this->firstName($subject->client_name);
-        $url = rtrim((string) config('app.url'), '/').'/';
+        $url = SiteUrl::root();
 
         $detail = $isTurn
             ? 'tu turno '.$this->number($subject)
@@ -1051,7 +1052,7 @@ class ClientNotifier
         $settings = SiteSetting::currentData();
         $brand = (string) ($settings['brand_name'] ?? config('app.name', 'la barbería'));
         $tagline = trim((string) ($settings['tagline'] ?? ''));
-        $url = rtrim((string) config('app.url'), '/').'/';
+        $url = SiteUrl::root();
         $isTurn = $subject instanceof Turn;
 
         $lines = [

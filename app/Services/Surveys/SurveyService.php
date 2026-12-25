@@ -13,6 +13,7 @@ use App\Models\SurveySession;
 use App\Models\Turn;
 use App\Services\ClientNotifier;
 use App\Support\ReviewModerator;
+use App\Support\SiteUrl;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -179,7 +180,7 @@ class SurveyService
 
     public function surveyUrl(Appointment|Turn $subject): string
     {
-        return route('survey.show', $this->routeParams($subject));
+        return SiteUrl::route('survey.show', $this->routeParams($subject));
     }
 
     /** Invitación que se puede responder con el enlace secreto del servicio, o null si no hay (cancelada o enlace inválido). */

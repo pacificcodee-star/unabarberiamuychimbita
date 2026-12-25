@@ -12,6 +12,7 @@
 */
 
 return [
+    'public_url' => 'https://unabarberiamuychimbita.tech',
     'brand_name' => 'Una Barberia Muy Chimbita',
     'tagline' => 'Estilo · Precisión · Confianza',
     'home_eyebrow' => 'Un momento solo para ti',

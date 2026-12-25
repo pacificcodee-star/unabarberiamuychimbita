@@ -25,6 +25,7 @@ use App\Support\BotLanguage;
 use App\Support\ClientServiceAccess;
 use App\Support\KeycapNumber;
 use App\Support\Pii;
+use App\Support\SiteUrl;
 use App\Support\TurnMessages;
 use App\Support\WhatsAppHistoryLink;
 use Carbon\Carbon;
@@ -264,7 +265,7 @@ class WhatsappBotService
         if ($step === 'style_reply') {
             if ($saysYes) {
                 return $this->startBooking($conversation, 'cita')
-                    ."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking');
+                    ."\n\n".'🌐 También puedes reservar en línea: '.SiteUrl::route('public.booking');
             }
 
             if (in_array($normalized, ['no', 'no gracias', 'así no', 'asi no', 'por ahora no', 'ahora no'], true)) {
@@ -277,7 +278,7 @@ class WhatsappBotService
         if ($step === 'chat_open') {
             if ($saysYes) {
                 return $this->startBooking($conversation, 'cita')
-                    ."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking');
+                    ."\n\n".'🌐 También puedes reservar en línea: '.SiteUrl::route('public.booking');
             }
 
             if (in_array($normalized, ['no', 'no gracias', 'por ahora no', 'ahora no'], true)) {
@@ -446,7 +447,7 @@ class WhatsappBotService
 
             $reply = $this->startBooking($conversation, $mode, $prefs);
 
-            return $mode === 'cita' ? $reply."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking') : $reply;
+            return $mode === 'cita' ? $reply."\n\n".'🌐 También puedes reservar en línea: '.SiteUrl::route('public.booking') : $reply;
         }
 
         // Nombrar directamente un servicio ("corte", "barba", "corte y barba") ya inicia una cita.
@@ -458,13 +459,13 @@ class WhatsappBotService
             }
 
             return $this->startBooking($conversation, 'cita', $prefs)
-                ."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking');
+                ."\n\n".'🌐 También puedes reservar en línea: '.SiteUrl::route('public.booking');
         }
 
         // "Lo más rápido", "el primero que tenga" sin decir cita ni turno: se busca la cita más próxima.
         if (BotLanguage::has($t, ['lo antes posible', 'cuanto antes', 'lo mas rapido', 'lo mas pronto', 'mas rapido', 'mas pronto', 'reciente', 'mas reciente', 'el primero', 'la primera', 'primer cupo', 'el que sea', 'cualquiera', 'me da igual', 'mas desocupado', 'mas libre', 'menos espera'])) {
             return $this->startBooking($conversation, 'cita', ['soonest' => true])
-                ."\n\n".'🌐 También puedes reservar en línea: '.route('public.booking');
+                ."\n\n".'🌐 También puedes reservar en línea: '.SiteUrl::route('public.booking');
         }
 
         if (BotLanguage::has($t, ['barbero', 'barberos', 'equipo', 'quienes atienden', 'quien me atiende'])) {
@@ -1109,7 +1110,7 @@ class WhatsappBotService
     private function phoneRequiredText(string $action): string
     {
         return '🔒 Para '.$action.' necesito un *número de teléfono real*. WhatsApp no lo está compartiendo en este chat y no voy a inventarlo.'."\n\n"
-            .'Puedes hacerlo en la web: '.route('public.booking')."\n\n"
+            .'Puedes hacerlo en la web: '.SiteUrl::route('public.booking')."\n\n"
             .'O escribe *Quiero hablar con un asesor* y te ayudamos por aquí.'."\n\n"
             .'9️⃣8️⃣ 🏠 Volver al menú principal.';
     }
@@ -3283,7 +3284,7 @@ class WhatsappBotService
 
         return $response."\n\n"
             .'Si nadie responde en 30 minutos, volverá el asistente automático.'."\n\n"
-            .'🎟️ Si necesitas un turno mientras esperas, puedes revisar la disponibilidad en '.route('public.booking', ['tipo' => 'turno']);
+            .'🎟️ Si necesitas un turno mientras esperas, puedes revisar la disponibilidad en '.SiteUrl::route('public.booking', ['tipo' => 'turno']);
     }
 
     private function noBookings(WhatsAppConversation $conversation): string
@@ -3396,8 +3397,8 @@ class WhatsappBotService
 
         if ($reply === null || trim($reply) === '') {
             $reply = $inBooking
-                ? '¡Qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer, con las observaciones de tu preferencia. ✂️ Seguimos con tu reserva cuando quieras.'
-                : '¡Uy, qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer, con las observaciones de tu preferencia. ✂️'."\n\n"
+                ? '¡Qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer con un diseño muy similar, con las observaciones de tu preferencia. ✂️ Seguimos con tu reserva cuando quieras.'
+                : '¡Uy, qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer con un diseño muy similar, con las observaciones de tu preferencia. ✂️'."\n\n"
                     .'¿Te gustaría agendarlo? Escríbeme *sí* y lo dejamos listo. 😉';
         }
 

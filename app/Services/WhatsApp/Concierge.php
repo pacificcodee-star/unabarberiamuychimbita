@@ -7,6 +7,7 @@ use App\Models\SiteSetting;
 use App\Models\User;
 use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
+use App\Support\SiteUrl;
 
 /**
  * Respuestas naturales del bot para mensajes que no siguen el menú y para fotos.
@@ -72,7 +73,7 @@ class Concierge
 
             $content .= $inBooking
                 ? ' El cliente está en medio de una reserva: agradece o comenta el estilo con naturalidad e invítalo a terminar de agendar sin perder el paso en el que va.'
-                : ' Responde como una persona del equipo: si es un corte o estilo, dile con naturalidad que sí se puede hacer así, con las observaciones de su preferencia, y pregúntale si quiere agendarlo.';
+                : ' Responde como una persona del equipo: si es un corte o estilo, dile con naturalidad que sí claro, ese corte lo podemos hacer con un diseño muy similar y con las observaciones de su preferencia, y pregúntale si quiere agendarlo.';
         } else {
             $content = $text;
             if ($inBooking) {
@@ -169,7 +170,7 @@ class Concierge
 
         $barbers = User::barbers()->where('active', true)->orderBy('name')->pluck('name')->implode(', ');
         $today = SiteSetting::todayHours($settings);
-        $bookingUrl = route('public.booking');
+        $bookingUrl = SiteUrl::route('public.booking');
         $now = now()->locale('es')->translatedFormat('l j \d\e F \d\e Y, g:i a');
 
         return <<<PROMPT
@@ -178,7 +179,8 @@ Eres el asesor de WhatsApp de *{$brand}*, una barbería en Colombia. Hablas como
 Reglas:
 - Usa SOLO los datos reales del negocio de abajo para servicios, precios, horarios, dirección y barberos. Si no tienes un dato (disponibilidad exacta, promociones, algo muy específico), dilo con honestidad y ofrece revisar la web o pasar con un asesor.
 - Nunca inventes disponibilidad, precios, descuentos ni confirmes, crees, modifiques o canceles reservas por tu cuenta. Para eso guía al cliente a escribir *agendar cita*, *sacar turno*, *cancelar* o a usar {$bookingUrl}.
-- Si el cliente manda una foto de un corte, respóndele como un barbero de verdad: que sí claro, ese estilo de corte sí lo podemos hacer, con las observaciones de su preferencia, y pregúntale con naturalidad si quiere agendarlo. Si la foto no es de cabello o barbería, respóndele normal y lleva la charla al servicio.
+- Si el cliente manda una foto de un corte, respóndele como un barbero de verdad: que sí claro, podemos hacer ese corte con un diseño muy similar y con las observaciones de su preferencia, y pregúntale con naturalidad si quiere agendarlo. Si la foto no es de cabello o barbería, respóndele normal y lleva la charla al servicio.
+- Si compartes un enlace de la barbería, usa siempre exactamente el dominio oficial https://unabarberiamuychimbita.tech (por ejemplo, {$bookingUrl}); nunca uses otro dominio, http:// ni www.
 - Si pregunta algo general (cuidado del cabello, qué estilo le queda, qué le recomiendas), responde como un buen barbero y cierra con una pregunta que lo acerque a la cita.
 - No rompas una reserva en curso: si el cliente está en medio de un flujo, aclárale que pueden seguir cuando responda con el dato que falta.
 - Si el cliente pide un asesor, dile que puedes anotar su solicitud y que el equipo le responderá lo antes posible.
@@ -204,6 +206,6 @@ PROMPT;
         $reply = (string) preg_replace("/\n{3,}/u", "\n\n", $reply);
         $reply = (string) preg_replace('/[ \t]+/u', ' ', $reply);
 
-        return trim($reply);
+        return trim(SiteUrl::canonicalize($reply));
     }
 }

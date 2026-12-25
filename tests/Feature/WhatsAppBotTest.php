@@ -808,7 +808,8 @@ class WhatsAppBotTest extends TestCase
     {
         $this->escribir('quiero una cita')->assertOk();
 
-        Http::assertSent(fn ($request) => str_contains((string) $request['text'], '/reservar'));
+        Http::assertSent(fn ($request) => str_contains((string) $request['text'], 'https://unabarberiamuychimbita.tech/reservar'));
+        Http::assertNotSent(fn ($request) => str_contains((string) ($request['text'] ?? ''), 'localhost'));
     }
 
     public function test_el_bot_no_da_turnos_si_el_servicio_no_alcanza_a_terminar_antes_del_cierre(): void

@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\SiteSetting;
 use App\Services\WhatsAppService;
+use App\Support\SiteUrl;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
@@ -45,8 +46,7 @@ class WhatsAppHistoryLink
 
         $token = Str::random(48);
         Cache::put($this->key($token), $phone, now()->addMinutes(10));
-        $path = route('my-services.whatsapp.open', ['token' => $token], absolute: false);
-        $url = rtrim((string) config('app.url'), '/').$path;
+        $url = SiteUrl::route('my-services.whatsapp.open', ['token' => $token]);
 
         return 'Aquí está tu enlace privado para vincular este historial. Ábrelo en el navegador donde quieras consultar tus reservas. Es de un solo uso y vence en 10 minutos.'."\n\n".$url;
     }

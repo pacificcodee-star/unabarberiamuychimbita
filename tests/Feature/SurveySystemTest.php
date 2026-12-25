@@ -137,6 +137,9 @@ class SurveySystemTest extends TestCase
         $this->assertSame('programada', $invitation->status);
         $this->assertTrue($invitation->send_after->eq(now()->addMinutes(2)), "La encuesta sale 2 minutos después de quedar atendido.");
         $this->assertSame(2, ClientNotification::where('type', 'survey_invite')->count()); // push + WhatsApp (tiene consentimiento)
+        $whatsappInvite = ClientNotification::where('type', 'survey_invite')->where('channel', 'whatsapp')->firstOrFail();
+        $this->assertStringContainsString('https://unabarberiamuychimbita.tech/encuesta/cita/'.$appointment->public_token, $whatsappInvite->body);
+        $this->assertStringNotContainsString('localhost', $whatsappInvite->body);
 
         // Si el cliente abre el enlace antes del aviso, igual puede responder (el servicio ya terminó).
         $this->get($this->url($appointment))->assertOk()->assertSee('¿Cómo te fue');
