@@ -241,8 +241,10 @@ class NotificationSystemTest extends TestCase
         $key = "appointment:{$appointment->id}";
         $stamp = $start->format('YmdHi');
 
-        // Un solo recordatorio, 30 minutos antes (config/notificaciones.php → appointment_reminders).
-        $this->assertSame(1, $appointment->clientNotifications()->whereIn('type', ClientNotifier::REMINDER_TYPES)->count());
+        // Un solo recordatorio por canal, 30 minutos antes (config/notificaciones.php → appointment_reminders).
+        $reminders = $appointment->clientNotifications()->whereIn('type', ClientNotifier::REMINDER_TYPES);
+        $this->assertSame(1, (clone $reminders)->where('channel', 'push')->count());
+        $this->assertSame(1, (clone $reminders)->where('channel', 'whatsapp')->count());
 
         $this->artisan('barberia:tick');
         $this->assertContains("{$key}:appt_booked", $this->push->tags());
@@ -271,13 +273,15 @@ class NotificationSystemTest extends TestCase
         $pending = $appointment->clientNotifications()->where('channel', 'push')->where('status', ClientNotification::PENDING)->whereIn('type', ClientNotifier::REMINDER_TYPES)->get();
         $this->assertCount(1, $pending);
         $this->assertTrue($pending->every(fn ($n) => str_contains($n->dedupe_key, $start->copy()->setTime(17, 0)->format('YmdHi'))));
-        $this->assertSame(1, $appointment->clientNotifications()->where('status', ClientNotification::CANCELLED)->whereIn('type', ClientNotifier::REMINDER_TYPES)->count());
+        $this->assertSame(1, $appointment->clientNotifications()->where('channel', 'push')->where('status', ClientNotification::CANCELLED)->whereIn('type', ClientNotifier::REMINDER_TYPES)->count());
+        $this->assertSame(1, $appointment->clientNotifications()->where('channel', 'whatsapp')->where('status', ClientNotification::CANCELLED)->whereIn('type', ClientNotifier::REMINDER_TYPES)->count());
 
         $this->post(route('track.cancel', ['type' => 'cita', 'token' => $appointment->public_token]))->assertSessionHas('track_success');
         $this->assertSame('cancelada', $appointment->fresh()->status);
         // Se cancelan los recordatorios viejos; queda solo la confirmación de cancelación.
         $this->assertSame(0, $appointment->clientNotifications()->where('status', ClientNotification::PENDING)->whereIn('type', ClientNotifier::REMINDER_TYPES)->count());
-        $this->assertSame(1, $appointment->clientNotifications()->where('type', 'appt_cancelled')->count());
+        $this->assertSame(1, $appointment->clientNotifications()->where('type', 'appt_cancelled')->where('channel', 'push')->count());
+        $this->assertSame(1, $appointment->clientNotifications()->where('type', 'appt_cancelled')->where('channel', 'whatsapp')->count());
     }
 
     public function test_invalid_subscriptions_are_removed(): void

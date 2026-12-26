@@ -82,8 +82,8 @@ class TurnService
         $turn->load(['service', 'barber']);
 
         if ($notify) {
-            app(BookingMessenger::class)->announceTurn($turn);
             app(ClientNotifier::class)->turnConfirmed($turn);
+            app(BookingMessenger::class)->announceTurn($turn);
         }
 
         if (! $advanceQueue) {

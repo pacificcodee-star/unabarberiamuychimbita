@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Services\AttendanceAutomation;
 use App\Services\ClientNotifier;
+use App\Services\ReminderSafeguard;
 use App\Services\TurnQueueService;
 use App\Services\WhatsApp\WhatsappBotService;
 use Illuminate\Console\Command;
@@ -16,7 +17,7 @@ class ProcessQueueAndNotifications extends Command
 
     protected $description = 'Avanza la fila automática de turnos y envía los avisos y recordatorios que ya deben salir';
 
-    public function handle(TurnQueueService $queue, ClientNotifier $notifier, AttendanceAutomation $attendance, WhatsappBotService $bot): int
+    public function handle(TurnQueueService $queue, ClientNotifier $notifier, AttendanceAutomation $attendance, WhatsappBotService $bot, ReminderSafeguard $safeguard): int
     {
         // Cada paso va aislado: si uno falla, los demás (sobre todo los avisos) siguen saliendo.
         $failed = 0;
@@ -47,11 +48,13 @@ class ProcessQueueAndNotifications extends Command
         $result = $step('asistencia', fn () => $attendance->run(), ['cancelled' => 0, 'attended' => 0, 'prompted' => 0]);
         $step('encuestas', fn () => app(\App\Services\Surveys\SurveyService::class)->tick());
         $sent = $step('avisos', fn () => $notifier->processDue(), 0);
+        // Red de seguridad: detecta clientes sin canal y avisos fallidos o vencidos para alertar al equipo.
+        $alerts = $step('guardia_avisos', fn () => $safeguard->run(), 0);
 
         // Latido: /salud avisa si la tarea dejó de correr (scheduler o worker caído).
         Cache::put('salud:tick', now()->toIso8601String(), now()->addDay());
 
-        $this->info('Fila revisada. Turnos cerrados de días anteriores: '.$closedDays.'. Canceladas sin confirmar: '.$result['cancelled'].'. Verificaciones solicitadas: '.$result['prompted'].'. Citas finalizadas: '.$result['attended'].'. Avisos enviados: '.$sent);
+        $this->info('Fila revisada. Turnos cerrados de días anteriores: '.$closedDays.'. Canceladas sin confirmar: '.$result['cancelled'].'. Verificaciones solicitadas: '.$result['prompted'].'. Citas finalizadas: '.$result['attended'].'. Avisos enviados: '.$sent.'. Alertas de aviso: '.$alerts);
 
         return $failed ? self::FAILURE : self::SUCCESS;
     }

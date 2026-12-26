@@ -3,11 +3,13 @@
 namespace Tests\Feature;
 
 use App\Models\Appointment;
+use App\Models\ClientNotification;
 use App\Models\ConsentRecord;
 use App\Models\Review;
 use App\Models\Service;
 use App\Models\Turn;
 use App\Models\User;
+use App\Services\ClientNotifier;
 use App\Support\ImageSanitizer;
 use Carbon\Carbon;
 use Illuminate\Auth\Notifications\ResetPassword;
@@ -303,7 +305,16 @@ class ProductionHardeningTest extends TestCase
         ])->assertOk();
 
         $this->assertFalse($appointment->fresh()->whatsapp_consent);
+        $this->assertNotNull($appointment->fresh()->whatsapp_opt_out_at);
         $this->assertNotNull(ConsentRecord::where('purpose', 'avisos_whatsapp')->first()->revoked_at);
+
+        // Tras una baja explícita no se vuelven a encolar avisos por WhatsApp aunque la cita siga activa.
+        $appointment->refresh()->load(['barber', 'service']);
+        $notifier = app(ClientNotifier::class);
+        $notifier->appointmentBooked($appointment);
+        $notifier->flush();
+        $this->assertSame(0, ClientNotification::where('notifiable_type', $appointment->getMorphClass())
+            ->where('notifiable_id', $appointment->id)->where('channel', 'whatsapp')->count());
     }
 
     // --- Archivos --------------------------------------------------------------------------------

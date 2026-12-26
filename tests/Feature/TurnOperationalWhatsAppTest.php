@@ -82,6 +82,27 @@ class TurnOperationalWhatsAppTest extends TestCase
         $this->assertCount(1, $this->whatsappTextsContaining('¡Llegó tu turno #001!', '573001234567'));
     }
 
+    public function test_turno_creado_en_el_panel_sin_autorizacion_avisa_registro_una_sola_vez(): void
+    {
+        $first = app(TurnService::class)->createFor($this->barber, [
+            'service_id' => $this->service->id,
+            'client_name' => 'Primero',
+        ], notify: false, advanceQueue: false);
+        $first->update(['status' => 'atendiendo', 'started_at' => now()]);
+
+        $turn = app(TurnService::class)->createFor($this->barber, [
+            'service_id' => $this->service->id,
+            'client_name' => 'Cliente Panel',
+            'client_phone' => '300 123 4567',
+        ]);
+        $this->assertFalse($turn->whatsapp_consent);
+
+        $this->assertCount(1, $this->whatsappTextsContaining('quedó registrado correctamente', '573001234567'));
+        $confirmed = $turn->clientNotifications()->where('type', 'turn_confirmed')->where('channel', 'whatsapp')->first();
+        $this->assertNotNull($confirmed);
+        $this->assertSame(ClientNotification::SENT, $confirmed->status);
+    }
+
     public function test_cambiar_el_estado_a_llamado_desde_el_panel_envia_el_aviso_por_whatsapp(): void
     {
         config(['notificaciones.auto_queue' => false]);

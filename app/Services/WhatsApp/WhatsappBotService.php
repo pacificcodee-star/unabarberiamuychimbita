@@ -3664,17 +3664,15 @@ class WhatsappBotService
         $ids = ['appointment' => [], 'turn' => []];
         if ($this->lastTenDigits($conversation->realPhone()) !== '') {
             $ids['appointment'] = Appointment::query()
-                ->where('whatsapp_consent', true)
                 ->get()
                 ->filter(fn (Appointment $appointment) => $this->phoneMatches((string) $appointment->client_phone, $conversation->realPhone()))
                 ->pluck('id')->all();
             $ids['turn'] = Turn::query()
-                ->where('whatsapp_consent', true)
                 ->get()
                 ->filter(fn (Turn $turn) => $this->phoneMatches((string) $turn->client_phone, $conversation->realPhone()))
                 ->pluck('id')->all();
-            Appointment::whereIn('id', $ids['appointment'])->update(['whatsapp_consent' => false]);
-            Turn::whereIn('id', $ids['turn'])->update(['whatsapp_consent' => false]);
+            Appointment::whereIn('id', $ids['appointment'])->update(['whatsapp_consent' => false, 'whatsapp_opt_out_at' => now()]);
+            Turn::whereIn('id', $ids['turn'])->update(['whatsapp_consent' => false, 'whatsapp_opt_out_at' => now()]);
             foreach ($ids as $type => $list) {
                 ConsentRecord::revoke('avisos_whatsapp', $type, $list, 'whatsapp_baja');
                 if ($list !== []) {

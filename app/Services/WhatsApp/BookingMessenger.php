@@ -5,6 +5,7 @@ namespace App\Services\WhatsApp;
 use App\Models\Appointment;
 use App\Models\SiteSetting;
 use App\Models\Turn;
+use App\Services\ClientNotifier;
 use App\Support\TurnMessages;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\Log;
@@ -28,8 +29,9 @@ class BookingMessenger
             return false;
         }
 
-        // Si el cliente autorizó WhatsApp, ClientNotifier ya le manda esta misma petición: no se duplica.
-        if ($appointment->whatsapp_consent) {
+        // ClientNotifier ya encola y envía esta misma petición a cualquier teléfono válido.
+        if (app(ClientNotifier::class)->whatsAppBlockReason($appointment) !== null
+            || $appointment->clientNotifications()->where('type', 'appt_booked')->where('channel', 'whatsapp')->exists()) {
             return false;
         }
 
@@ -50,8 +52,9 @@ class BookingMessenger
             return false;
         }
 
-        // Si el cliente autorizó WhatsApp, ClientNotifier ya le manda la confirmación del turno: no se duplica.
-        if ($turn->whatsapp_consent) {
+        // ClientNotifier ya encola y envía esta misma confirmación a cualquier teléfono válido.
+        if (app(ClientNotifier::class)->whatsAppBlockReason($turn) !== null
+            || $turn->clientNotifications()->where('type', 'turn_confirmed')->where('channel', 'whatsapp')->exists()) {
             return false;
         }
 

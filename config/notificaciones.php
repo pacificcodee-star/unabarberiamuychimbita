@@ -29,6 +29,9 @@ return [
         5 => 5,
     ],
 
+    // Minutos antes de la cita en que se avisa al equipo si el cliente no tiene ningún canal para recibir avisos.
+    'unreachable_alert_minutes' => (int) env('UNREACHABLE_ALERT_MINUTES', 120),
+
     // Minutos antes del inicio estimado del turno en que se avisa al cliente.
     'turn_reminder_minutes' => (int) env('TURN_REMINDER_MINUTES', 15),
 

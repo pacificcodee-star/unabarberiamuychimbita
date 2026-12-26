@@ -24,6 +24,7 @@ class StaffNotification extends Model
         'survey_attention' => 'bi-chat-square-heart',
         'survey_review' => 'bi-shield-exclamation',
         'attendance_check' => 'bi-person-check',
+        'reminder_attention' => 'bi-exclamation-triangle',
     ];
 
     protected $fillable = ['barber_id', 'type', 'title', 'body', 'url'];
@@ -46,6 +47,7 @@ class StaffNotification extends Model
         'survey_attention' => 'amber',
         'survey_review' => 'red',
         'attendance_check' => 'amber',
+        'reminder_attention' => 'red',
     ];
 
     /** Los avisos se borran solos después de este tiempo (programador diario). */

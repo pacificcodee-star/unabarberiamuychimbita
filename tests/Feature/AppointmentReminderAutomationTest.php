@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\ClientBookingActions;
 use App\Services\ClientNotifier;
 use App\Services\TurnQueueService;
+use App\Services\WhatsApp\BookingMessenger;
 use App\Support\AttendanceConfirmation;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -467,9 +468,30 @@ class AppointmentReminderAutomationTest extends TestCase
 
         $row->refresh();
         $this->assertSame(ClientNotification::CANCELLED, $row->status);
-        $this->assertSame('Sin autorización o sin teléfono válido.', $row->last_error);
+        $this->assertSame('Sin teléfono válido.', $row->last_error);
         $sent = collect(Http::recorded())->filter(fn ($pair) => str_contains($pair[0]->url(), '/message/sendText/'))->count();
         $this->assertSame(0, $sent);
+    }
+
+    // G2) Cita sin casilla de autorización: recibe confirmación y recordatorio, sin duplicarse.
+    public function test_cita_sin_autorizacion_recibe_confirmacion_y_recordatorio_sin_duplicarse(): void
+    {
+        $appointment = $this->appointment(Carbon::parse('2026-11-18 13:00:00'), status: 'pendiente', consent: false);
+
+        $notifier = app(ClientNotifier::class);
+        $notifier->appointmentBooked($appointment->fresh()->load(['barber', 'service']));
+        $notifier->flush();
+        app(BookingMessenger::class)->requestAppointmentConfirmation($appointment->fresh());
+
+        $this->assertCount(1, $this->sentTextsContaining('Por favor confirma tu cita', '573000000101'));
+        $this->assertSame(ClientNotification::SENT, $appointment->clientNotifications()
+            ->where('type', 'appt_booked')->where('channel', 'whatsapp')->value('status'));
+        $this->assertSame(ClientNotification::PENDING, $this->reminderRow($appointment)?->status);
+
+        $this->travelTo(Carbon::parse('2026-11-18 12:30:00'));
+        $this->artisan('barberia:tick')->assertSuccessful();
+        $this->assertCount(1, $this->sentTextsContaining('En 30 minutos te esperamos', '573000000101'));
+        $this->assertSame(ClientNotification::SENT, $this->reminderRow($appointment)?->status);
     }
 
     // H) Reinicio simulado del contenedor: el aviso pendiente sigue en base de datos y sale una sola vez.

@@ -285,6 +285,30 @@ class ClientNotifier
         }
     }
 
+    /**
+     * Motivo por el cual el cliente no puede recibir avisos por WhatsApp, o null si sí puede.
+     * Se usa para avisar al equipo cuando una cita o turno quedaría sin ningún canal de aviso.
+     */
+    public function whatsAppBlockReason(Model $subject): ?string
+    {
+        if ($subject instanceof Appointment || $subject instanceof Turn) {
+            if ($this->isManualContact($subject)) {
+                return 'El cliente escribe desde un chat con un teléfono escrito a mano, sin número verificado.';
+            }
+            if ($this->hasExplicitOptOut($subject)) {
+                return 'El cliente pidió no recibir avisos por WhatsApp.';
+            }
+        }
+
+        if ($this->validPhone($subject->client_phone ?? null) === '') {
+            return filled($subject->client_phone ?? null)
+                ? 'El teléfono registrado no es válido.'
+                : 'No tiene teléfono registrado.';
+        }
+
+        return null;
+    }
+
     /** Teléfono en dígitos con indicativo listo para WhatsApp, o '' si no es un número válido. */
     private function validPhone(?string $phone): string
     {
@@ -294,17 +318,36 @@ class ClientNotifier
     }
 
     /** Teléfono escrito a mano en el chat: no identifica al remitente ni recibe avisos a ese número. */
-    private function isManualContact(Turn $turn): bool
+    private function isManualContact(Appointment|Turn $subject): bool
     {
-        if (filled($turn->history_whatsapp_phone)) {
+        if (filled($subject->history_whatsapp_phone)) {
             return false;
         }
 
         return ConsentRecord::query()
-            ->where('subject_type', $turn->getMorphClass())
-            ->where('subject_id', $turn->getKey())
+            ->where('subject_type', $subject->getMorphClass())
+            ->where('subject_id', $subject->getKey())
             ->where('purpose', 'tratamiento_reserva')
             ->where('channel', 'whatsapp_manual')
+            ->exists();
+    }
+
+    /** Baja explícita (BAJA/STOP): se respeta aunque la casilla de avisos no sea obligatoria. */
+    private function hasExplicitOptOut(Appointment|Turn $subject): bool
+    {
+        if (filled($subject->whatsapp_opt_out_at)) {
+            return true;
+        }
+
+        if ($subject->whatsapp_consent) {
+            return false;
+        }
+
+        return ConsentRecord::query()
+            ->where('subject_type', $subject->getMorphClass())
+            ->where('subject_id', $subject->getKey())
+            ->where('purpose', 'avisos_whatsapp')
+            ->whereNotNull('revoked_at')
             ->exists();
     }
 
@@ -673,10 +716,9 @@ class ClientNotifier
     // ---------------------------------------------------------------------------------------------
 
     /**
-     * Guarda el aviso (push siempre; WhatsApp solo si el cliente lo autorizó y dejó teléfono).
+     * Guarda el aviso (push siempre; WhatsApp cuando hay teléfono registrado, aunque la casilla
+     * de avisos no se haya marcado). Respeta la baja explícita BAJA/STOP.
      * $stamp distingue avisos del mismo tipo que sí deben repetirse (p. ej. recordatorios tras reprogramar).
-     */
-    /**
      * $covered: el contenido ya lo lleva otro mensaje enviado ahora mismo. Se registra como enviado
      * (cuenta para las reglas de asistencia) pero no se manda.
      */
@@ -684,12 +726,16 @@ class ClientNotifier
     {
         $at = $at ?: now();
         $channels = ['push'];
+        $isBooking = $subject instanceof Appointment || $subject instanceof Turn;
+        $manual = $isBooking && $this->isManualContact($subject);
+        $optedOut = $isBooking && $this->hasExplicitOptOut($subject);
         $operational = $subject instanceof Turn
             && in_array($type, self::OPERATIONAL_TURN_TYPES, true)
-            && ! $this->isManualContact($subject);
-        $canWhatsApp = $operational
-            ? $this->validPhone($subject->client_phone) !== ''
-            : ($subject->whatsapp_consent && filled($subject->client_phone));
+            && ! $manual;
+        $surveyInvite = $type === 'survey_invite';
+        $canWhatsApp = ! $manual && ! $optedOut
+            && (! $surveyInvite || $subject->whatsapp_consent)
+            && ($operational ? $this->validPhone($subject->client_phone) !== '' : filled($subject->client_phone));
         if ($canWhatsApp) {
             $channels[] = 'whatsapp';
         }
@@ -968,7 +1014,7 @@ class ClientNotifier
         $isArrival = $subject instanceof Turn && in_array($notification->type, self::ARRIVAL_TYPES, true);
         $isOperational = $subject instanceof Turn && in_array($notification->type, self::OPERATIONAL_TURN_TYPES, true);
 
-        if ($isOperational) {
+        if ($subject instanceof Appointment || $subject instanceof Turn) {
             if ($this->isManualContact($subject)) {
                 $notification->update([
                     'status' => ClientNotification::CANCELLED,
@@ -977,7 +1023,17 @@ class ClientNotifier
 
                 return false;
             }
+            if ($this->hasExplicitOptOut($subject)) {
+                $notification->update([
+                    'status' => ClientNotification::CANCELLED,
+                    'last_error' => 'El cliente pidió no recibir avisos por WhatsApp.',
+                ]);
 
+                return false;
+            }
+        }
+
+        if ($isOperational) {
             // Los avisos operativos del turno (llamado, próximo, recordatorio y llegada) se envían
             // al teléfono registrado siempre que sea válido, aunque la casilla de avisos no se haya marcado.
             if ($this->validPhone($subject->client_phone) === '') {
@@ -988,8 +1044,8 @@ class ClientNotifier
 
                 return false;
             }
-        } elseif (! $subject->whatsapp_consent || $this->validPhone($subject->client_phone) === '') {
-            $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'Sin autorización o sin teléfono válido.']);
+        } elseif ($this->validPhone($subject->client_phone) === '') {
+            $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'Sin teléfono válido.']);
 
             return false;
         }
