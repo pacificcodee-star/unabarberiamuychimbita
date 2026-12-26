@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\ClientBookingActions;
 use App\Services\ClientNotifier;
 use App\Services\TurnQueueService;
+use App\Support\AttendanceConfirmation;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Http;
@@ -155,13 +156,21 @@ class AppointmentReminderAutomationTest extends TestCase
         $this->assertStringContainsString('Dirígete a la barbería 5 minutos antes', $messages[0]);
     }
 
-    // B) Cita confirmada con menos de 30 minutos: la confirmación ya lleva los datos y no se envía un recordatorio aparte.
-    public function test_b_cita_confirmada_con_menos_de_30_minutos_no_recibe_recordatorio_aparte(): void
+    // B) Cita confirmada con menos de 30 minutos: la confirmación ya lleva los datos y recibe un segundo aviso 10 minutos antes.
+    public function test_b_cita_confirmada_con_menos_de_30_minutos_recibe_recordatorio_de_respaldo_10_minutos_antes(): void
     {
         $appointment = $this->appointment(Carbon::parse('2026-11-18 10:20:00'));
         $this->notifyAppointment($appointment);
 
-        $this->assertSame(0, $appointment->clientNotifications()->whereIn('type', ClientNotifier::REMINDER_TYPES)->count());
+        $reminder = $appointment->clientNotifications()
+            ->where('type', 'appt_reminder_10')
+            ->where('channel', 'whatsapp')
+            ->first();
+        $this->assertNotNull($reminder);
+        $this->assertSame(ClientNotification::PENDING, $reminder->status);
+        $this->assertSame('10:10', $reminder->scheduled_for->format('H:i'));
+        $this->assertSame(0, $appointment->clientNotifications()->where('type', 'appt_reminder_30')->count());
+
         $messages = $this->sentTextsContaining('*Detalles de tu cita:*', '573000000101');
         $this->assertCount(1, $messages);
         $this->assertStringContainsString('quedó *confirmada*', $messages[0]);
@@ -170,23 +179,135 @@ class AppointmentReminderAutomationTest extends TestCase
 
         $this->travelTo(Carbon::parse('2026-11-18 10:05:00'));
         $this->artisan('barberia:tick')->assertSuccessful();
-        $this->assertSame([], $this->sentTextsContaining('En 30 minutos te esperamos', '573000000101'));
-        $this->assertSame(0, $appointment->clientNotifications()->where('type', 'like', 'appt_reminder_%')->count());
+        $this->assertSame([], $this->sentTextsContaining('En 10 minutos te esperamos', '573000000101'));
+
+        $this->travelTo(Carbon::parse('2026-11-18 10:10:00'));
+        $this->artisan('barberia:tick')->assertSuccessful();
+        $this->artisan('barberia:tick')->assertSuccessful();
+        $reminder->refresh();
+        $this->assertSame(ClientNotification::SENT, $reminder->status);
+        $sent = $this->sentTextsContaining('En 10 minutos te esperamos', '573000000101');
+        $this->assertCount(1, $sent);
+        $this->assertStringContainsString('👤 *Cliente:* Cliente Prueba', $sent[0]);
+        $this->assertStringContainsString('🕒 *Hora:* 10:20 a. m.', $sent[0]);
+        $this->assertStringContainsString('Dirígete a la barbería 5 minutos antes', $sent[0]);
     }
 
-    // B) Cita agendada faltando 15 minutos o menos: se confirma sola y tampoco recibe recordatorio aparte.
-    public function test_b_cita_agendada_con_15_minutos_se_confirma_sola_sin_recordatorio(): void
+    // B) Cita pendiente agendada a las 1:40 p. m. para las 2:00 p. m.: confirmación inmediata y segundo aviso 10 minutos antes.
+    public function test_b_cita_pendiente_agendada_con_20_minutos_recibe_recordatorio_de_respaldo(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-18 13:40:00'));
+        $appointment = $this->appointment(Carbon::parse('2026-11-18 14:00:00'), status: 'pendiente');
+        $this->notifyAppointment($appointment);
+
+        $this->assertCount(1, $this->sentTextsContaining('Por favor confirma tu cita', '573000000101'));
+
+        $covered = $appointment->clientNotifications()
+            ->where('type', 'appt_reminder_30')
+            ->where('channel', 'whatsapp')
+            ->first();
+        $this->assertNotNull($covered);
+        $this->assertSame(ClientNotification::SENT, $covered->status);
+        $this->assertStringContainsString('Incluido en el mensaje', (string) $covered->last_error);
+
+        $fallback = $appointment->clientNotifications()
+            ->where('type', 'appt_reminder_10')
+            ->where('channel', 'whatsapp')
+            ->first();
+        $this->assertNotNull($fallback);
+        $this->assertSame(ClientNotification::PENDING, $fallback->status);
+        $this->assertSame('13:50', $fallback->scheduled_for->format('H:i'));
+
+        app(ClientBookingActions::class)->apply($appointment->fresh(), 'confirmar');
+
+        $this->travelTo(Carbon::parse('2026-11-18 13:50:00'));
+        $this->artisan('barberia:tick')->assertSuccessful();
+
+        $fallback->refresh();
+        $this->assertSame(ClientNotification::SENT, $fallback->status);
+        $reminders = $this->sentTextsContaining('En 10 minutos te esperamos', '573000000101');
+        $this->assertCount(1, $reminders);
+        $this->assertStringContainsString('🕒 *Hora:* 2:00 p. m.', $reminders[0]);
+
+        $this->travelTo(Carbon::parse('2026-11-18 13:55:00'));
+        $this->artisan('barberia:tick')->assertSuccessful();
+        $this->assertSame('confirmada', $appointment->fresh()->status);
+    }
+
+    // B) Cita agendada faltando 15 minutos: se confirma sola y recibe el segundo aviso 10 minutos antes.
+    public function test_b_cita_agendada_con_15_minutos_se_confirma_sola_y_recibe_recordatorio_de_respaldo(): void
     {
         $appointment = $this->appointment(Carbon::parse('2026-11-18 10:15:00'), status: 'pendiente');
         $this->notifyAppointment($appointment);
 
         $this->assertSame('confirmada', $appointment->fresh()->status);
-        $this->assertSame(0, $appointment->clientNotifications()->whereIn('type', ClientNotifier::REMINDER_TYPES)->count());
+        $this->assertSame(0, $appointment->clientNotifications()->where('type', 'appt_reminder_30')->count());
+        $fallback = $appointment->clientNotifications()
+            ->where('type', 'appt_reminder_10')
+            ->where('channel', 'whatsapp')
+            ->first();
+        $this->assertNotNull($fallback);
+        $this->assertSame(ClientNotification::PENDING, $fallback->status);
+        $this->assertSame('10:05', $fallback->scheduled_for->format('H:i'));
+
         $messages = $this->sentTextsContaining('confirmada automáticamente', '573000000101');
         $this->assertCount(1, $messages);
         $this->assertStringContainsString('en 15 minutos', $messages[0]);
         $this->assertStringContainsString('Dirígete ya a la barbería', $messages[0]);
         $this->assertStringNotContainsString('recordatorio *30 minutos antes*', $messages[0]);
+
+        $this->travelTo(Carbon::parse('2026-11-18 10:05:00'));
+        $this->artisan('barberia:tick')->assertSuccessful();
+        $fallback->refresh();
+        $this->assertSame(ClientNotification::SENT, $fallback->status);
+        $this->assertCount(1, $this->sentTextsContaining('En 10 minutos te esperamos', '573000000101'));
+    }
+
+    // B) Cita agendada faltando 8 minutos: se confirma sola y recibe el segundo aviso 5 minutos antes.
+    public function test_b_cita_agendada_con_8_minutos_recibe_recordatorio_de_respaldo_5_minutos_antes(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-18 13:52:00'));
+        $appointment = $this->appointment(Carbon::parse('2026-11-18 14:00:00'), status: 'pendiente');
+        $this->notifyAppointment($appointment);
+
+        $this->assertSame('confirmada', $appointment->fresh()->status);
+        $this->assertSame(0, $appointment->clientNotifications()->where('type', 'appt_reminder_10')->count());
+        $fallback = $appointment->clientNotifications()
+            ->where('type', 'appt_reminder_5')
+            ->where('channel', 'whatsapp')
+            ->first();
+        $this->assertNotNull($fallback);
+        $this->assertSame(ClientNotification::PENDING, $fallback->status);
+        $this->assertSame('13:55', $fallback->scheduled_for->format('H:i'));
+
+        $this->travelTo(Carbon::parse('2026-11-18 13:55:00'));
+        $this->artisan('barberia:tick')->assertSuccessful();
+        $fallback->refresh();
+        $this->assertSame(ClientNotification::SENT, $fallback->status);
+        $reminders = $this->sentTextsContaining('En 5 minutos te esperamos', '573000000101');
+        $this->assertCount(1, $reminders);
+        $this->assertStringContainsString('Dirígete ya a la barbería', $reminders[0]);
+        $this->assertStringContainsString('🕒 *Hora:* 2:00 p. m.', $reminders[0]);
+    }
+
+    // B) Cita reservada por el bot 20 minutos antes: el mensaje del chat es el primero y el respaldo de 10 minutos es el segundo.
+    public function test_b_cita_reservada_por_el_bot_20_minutos_antes_programa_recordatorio_de_respaldo(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-18 13:40:00'));
+        $appointment = $this->appointment(Carbon::parse('2026-11-18 14:00:00'));
+        AttendanceConfirmation::mark($appointment);
+
+        $notifier = app(ClientNotifier::class);
+        $notifier->scheduleAppointmentReminders($appointment->fresh()->load(['barber', 'service']), justConfirmed: true);
+
+        $this->assertSame(0, $appointment->clientNotifications()->where('type', 'appt_reminder_30')->count());
+        $fallback = $appointment->clientNotifications()
+            ->where('type', 'appt_reminder_10')
+            ->where('channel', 'whatsapp')
+            ->first();
+        $this->assertNotNull($fallback);
+        $this->assertSame(ClientNotification::PENDING, $fallback->status);
+        $this->assertSame('13:50', $fallback->scheduled_for->format('H:i'));
     }
 
     // C) Cita reprogramada: se anula el recordatorio viejo y se programa el nuevo horario.
@@ -236,8 +357,8 @@ class AppointmentReminderAutomationTest extends TestCase
         $this->assertSame([], $oldHourReminders);
     }
 
-    // C) Reprogramada a menos de 30 minutos: no se promete un recordatorio que ya no se enviará.
-    public function test_c_cita_reprogramada_a_menos_de_30_minutos_no_promete_recordatorio(): void
+    // C) Reprogramada a menos de 30 minutos: no promete el recordatorio de 30 y programa el respaldo de 10.
+    public function test_c_cita_reprogramada_a_menos_de_30_minutos_no_promete_recordatorio_de_30_y_programa_el_de_10(): void
     {
         $appointment = $this->appointment(Carbon::parse('2026-11-18 15:00:00'));
         $this->notifyAppointment($appointment);
@@ -249,9 +370,17 @@ class AppointmentReminderAutomationTest extends TestCase
         $notifier->flush();
 
         $this->assertSame(0, $appointment->clientNotifications()
-            ->whereIn('type', ClientNotifier::REMINDER_TYPES)
+            ->where('type', 'appt_reminder_30')
             ->where('status', ClientNotification::PENDING)
             ->count());
+        $fallback = $appointment->clientNotifications()
+            ->where('type', 'appt_reminder_10')
+            ->where('channel', 'whatsapp')
+            ->where('status', ClientNotification::PENDING)
+            ->first();
+        $this->assertNotNull($fallback);
+        $this->assertSame('10:10', $fallback->scheduled_for->format('H:i'));
+
         $rescheduled = $this->sentTextsContaining('Nuevos detalles', '573000000101');
         $this->assertCount(1, $rescheduled);
         $this->assertStringContainsString('Dirígete a la barbería *5 minutos antes*', $rescheduled[0]);

@@ -33,7 +33,7 @@ use Throwable;
  */
 class ClientNotifier
 {
-    public const REMINDER_TYPES = ['appt_reminder_60', 'appt_reminder_15', 'appt_reminder_0', 'appt_reminder_30'];
+    public const REMINDER_TYPES = ['appt_reminder_60', 'appt_reminder_15', 'appt_reminder_0', 'appt_reminder_30', 'appt_reminder_10', 'appt_reminder_5'];
 
     /** Avisos por WhatsApp que piden una respuesta del cliente (confirmar, cancelar…). */
     public const ANSWERABLE_TYPES = ['appt_booked', 'appt_pending', 'appt_reactivated', 'appt_rescheduled', 'turn_confirmed', 'turn_reminder', ...self::REMINDER_TYPES];
@@ -591,6 +591,8 @@ class ClientNotifier
             ],
         ];
 
+        $normalScheduled = false;
+
         foreach ((array) config('notificaciones.appointment_reminders', [30 => 20]) as $minutesBefore => $ttl) {
             $at = $start->copy()->subMinutes((int) $minutesBefore);
             $early = false;
@@ -611,6 +613,8 @@ class ClientNotifier
                 // un mensaje que ya pide responder SÍ. El recordatorio no sale aparte (eran dos mensajes a la vez);
                 // queda registrado como enviado para que corran igual los 15 minutos para confirmar.
                 $covered = true;
+            } else {
+                $normalScheduled = true;
             }
             [$title, $body] = $texts[$minutesBefore] ?? ['Recordatorio de tu cita', "Tu cita con {$barber} es a las {$hour}"];
             $left = (int) ceil(now()->diffInMinutes($start, false));
@@ -620,6 +624,47 @@ class ClientNotifier
                 $body = str_replace($minutesBefore.' minutos', $left.' minutos', $body);
             }
             $this->queue($appointment, 'appt_reminder_'.$minutesBefore, $title, $body, $at, (int) $ttl, $start->format('YmdHi'), covered: $covered);
+        }
+
+        if (! $normalScheduled) {
+            // Cita agendada o movida con menos de 30 minutos: se programa un segundo aviso más cercano.
+            $this->scheduleLateAppointmentReminder($appointment, $start);
+        }
+    }
+
+    private function scheduleLateAppointmentReminder(Appointment $appointment, Carbon $start): void
+    {
+        $appointment->loadMissing(['service', 'barber']);
+        $barber = $appointment->barber?->name ?: 'tu barbero';
+        $hour = $this->time($start);
+        $date = $start->copy()->locale('es')->translatedFormat('l j \d\e F');
+        $firstName = $this->firstName($appointment->client_name);
+
+        foreach ((array) config('notificaciones.appointment_late_reminders', [10 => 10, 5 => 5]) as $minutesBefore => $ttl) {
+            $minutesBefore = (int) $minutesBefore;
+            $at = $start->copy()->subMinutes($minutesBefore);
+            if ($at->lte(now())) {
+                continue;
+            }
+
+            $closing = $minutesBefore <= 5
+                ? 'Dirígete ya a la barbería para llegar a tiempo.'
+                : 'Dirígete a la barbería 5 minutos antes para comenzar a tiempo.';
+            $title = 'Tu cita es en '.$minutesBefore.' minutos';
+            $body = '¡Hola'.($firstName !== '' ? ', '.$firstName : '')."!\n\n"
+                .'¡Tu cita está próxima! En '.$minutesBefore.' minutos te esperamos en '.$this->brand().".\n\n"
+                .(trim((string) $appointment->client_name) !== '' ? '👤 *Cliente:* '.trim((string) $appointment->client_name)."\n" : '')
+                .'📅 *Fecha:* '.$date."\n"
+                .'🕒 *Hora:* '.$hour."\n"
+                .($appointment->service?->name ? '✂️ *Servicio:* '.$appointment->service->name."\n" : '')
+                .'💈 *Barbero:* '.$barber."\n\n"
+                .$closing."\n\n"
+                .'Si necesitas cancelar o tienes alguna novedad, responde *CANCELAR* o escríbenos por este chat.'."\n\n"
+                .'¡Estamos listos para atenderte! Te esperamos.';
+
+            $this->queue($appointment, 'appt_reminder_'.$minutesBefore, $title, $body, $at, (int) $ttl, $start->format('YmdHi'));
+
+            return;
         }
     }
 

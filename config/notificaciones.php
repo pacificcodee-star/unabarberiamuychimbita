@@ -22,6 +22,13 @@ return [
         30 => 20,
     ],
 
+    // Si la cita se agenda o mueve con menos de 30 minutos, se usa el primer respaldo cuya hora
+    // todavía esté por venir: 10 minutos antes o, si ya pasó, 5 minutos antes.
+    'appointment_late_reminders' => [
+        10 => 10,
+        5 => 5,
+    ],
+
     // Minutos antes del inicio estimado del turno en que se avisa al cliente.
     'turn_reminder_minutes' => (int) env('TURN_REMINDER_MINUTES', 15),
 
