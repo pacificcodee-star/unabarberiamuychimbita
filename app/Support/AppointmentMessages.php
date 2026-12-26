@@ -38,9 +38,9 @@ final class AppointmentMessages
         $closing = $automatic
             ? '⏰ Tu cita es '.($minutesLeft <= 1 ? 'en este momento' : 'en '.$minutesLeft.' minutos')
                 .' y ya quedó confirmada automáticamente: no necesitas responder nada más.'."\n"
-                .'🚶 Te recomendamos salir ya para llegar a tiempo.'
+                .'🚶 Dirígete ya a la barbería para llegar a tiempo.'
             : ($minutesLeft > 30 ? '🔔 Te enviaremos un recordatorio *30 minutos antes*.'."\n" : '')
-                .'🚶 Te recomendamos llegar *5 minutos antes*.';
+                .'🚶 Dirígete a la barbería *5 minutos antes*.';
 
         return '✅ *'.self::hello($appointment).'*'."\n\n"
             .($thanks ? '🙌 ¡Muchas gracias por confirmar!'."\n" : '')
@@ -55,6 +55,7 @@ final class AppointmentMessages
     public static function rescheduled(Appointment $appointment): string
     {
         $pending = $appointment->status === 'pendiente';
+        $minutesLeft = (int) ceil(now()->diffInMinutes($appointment->startsAt(), false));
 
         return '🔄 *'.self::hello($appointment).'*'."\n\n"
             .'Tu cita en *'.self::brand().'* fue *reprogramada*.'."\n\n"
@@ -62,7 +63,9 @@ final class AppointmentMessages
             .self::details($appointment)."\n\n"
             .($pending
                 ? '🙏 *Por favor confirma tu cita* respondiendo *SÍ* a este mensaje.'."\n".'❌ Si no puedes asistir, responde *CANCELAR*.'
-                : '✅ Tu cita sigue *confirmada* en el nuevo horario.'."\n".'🔔 Te enviaremos un recordatorio *30 minutos antes*.')
+                : '✅ Tu cita sigue *confirmada* en el nuevo horario.'."\n".($minutesLeft > 30
+                    ? '🔔 Te enviaremos un recordatorio *30 minutos antes*.'
+                    : '🚶 Dirígete a la barbería *5 minutos antes*.'))
             ."\n\n".'💈 ¡Te esperamos!';
     }
 

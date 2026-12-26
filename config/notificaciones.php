@@ -52,4 +52,7 @@ return [
 
     // Reintentos de los avisos operativos del turno por WhatsApp (llamado, próximo, recordatorio y llegada).
     'operational_max_attempts' => 10,
+
+    // Reintentos del recordatorio de cita por WhatsApp mientras siga vigente.
+    'reminder_max_attempts' => 10,
 ];

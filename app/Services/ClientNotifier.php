@@ -123,17 +123,25 @@ class ClientNotifier
     /** Aviso 15 minutos antes del inicio estimado del turno (se recalcula si la fila se mueve). */
     public function turnStartingSoon(Turn $turn, Carbon $startAt, int $minutesBefore): void
     {
-        $stamp = $startAt->format('YmdHi');
-        $prefix = $turn->notificationKey().':turn_reminder:';
+        $base = $turn->notificationKey().':turn_reminder';
+        $stableKeys = [$base.':whatsapp', $base.':push'];
 
-        // Si la fila se movió, el aviso anterior queda anulado para que no llegue con una hora vieja.
+        // Un solo recordatorio por turno: los avisos viejos con la hora en la clave se anulan y
+        // el pendiente se actualiza en su sitio si la fila se mueve.
         ClientNotification::query()
             ->where('notifiable_type', $turn->getMorphClass())
             ->where('notifiable_id', $turn->getKey())
             ->where('type', 'turn_reminder')
             ->where('status', ClientNotification::PENDING)
-            ->where('dedupe_key', 'not like', $prefix.$stamp.'%')
+            ->whereNotIn('dedupe_key', $stableKeys)
             ->update(['status' => ClientNotification::CANCELLED, 'updated_at' => now()]);
+
+        $existingPending = ClientNotification::query()
+            ->whereIn('dedupe_key', $stableKeys)
+            ->where('status', ClientNotification::PENDING)
+            ->orderBy('scheduled_for')
+            ->first();
+        $at = $existingPending?->scheduled_for?->copy() ?? now();
 
         $body = '¡Hola'.($this->firstName($turn->client_name) !== '' ? ', '.$this->firstName($turn->client_name) : '')."!\n\n"
             .'Tu turno está próximo. Queremos que estés preparado para recibir tu servicio en '.$this->brand().'.'."\n\n"
@@ -148,7 +156,7 @@ class ClientNotifier
             .KeycapNumber::format(2).' ❌ Cancelar mi turno.'."\n"
             .KeycapNumber::format(3).' 💬 Necesito más información.';
 
-        $this->queue($turn, 'turn_reminder', 'Tu turno está por comenzar', $body, ttlMinutes: 15, stamp: $stamp);
+        $this->queue($turn, 'turn_reminder', 'Tu turno está por comenzar', $body, $at, ttlMinutes: 15, refreshPending: true);
     }
 
     /** El cliente confirmó que desea recibir su turno y ya puede acercarse a la barbería. */
@@ -233,11 +241,16 @@ class ClientNotifier
         $url = $this->trackUrl($turn);
 
         if ($existing) {
+            $scheduleChanged = ! $existing->scheduled_for || ! $existing->scheduled_for->equalTo($at);
             $existing->title = $title;
             $existing->body = $body;
             $existing->url = $url;
             $existing->scheduled_for = $at;
             $existing->expires_at = $expiresAt;
+            if ($scheduleChanged) {
+                $existing->attempts = 0;
+                $existing->last_error = null;
+            }
             if ($existing->status === ClientNotification::CANCELLED) {
                 $existing->status = ClientNotification::PENDING;
                 $existing->attempts = 0;
@@ -567,11 +580,12 @@ class ClientNotifier
                 'Tu cita es en 30 minutos',
                 "¡Hola".($this->firstName($appointment->client_name) !== '' ? ', '.$this->firstName($appointment->client_name) : '')."!\n\n"
                 .'¡Tu cita está próxima! En 30 minutos te esperamos en '.$this->brand().'.'."\n\n"
+                .(trim((string) $appointment->client_name) !== '' ? '👤 *Cliente:* '.trim((string) $appointment->client_name)."\n" : '')
                 .'📅 *Fecha:* '.$date."\n"
                 .'🕒 *Hora:* '.$hour."\n"
                 .($appointment->service?->name ? '✂️ *Servicio:* '.$appointment->service->name."\n" : '')
                 .'💈 *Barbero:* '.$barber."\n\n"
-                .'Te recomendamos llegar 5 minutos antes para comenzar a tiempo.'."\n\n"
+                .'Dirígete a la barbería 5 minutos antes para comenzar a tiempo.'."\n\n"
                 .'Si necesitas cancelar o tienes alguna novedad, responde *CANCELAR* o escríbenos por este chat.'."\n\n"
                 .'¡Estamos listos para atenderte! Te esperamos.',
             ],
@@ -587,12 +601,16 @@ class ClientNotifier
                 if ($justConfirmed || now()->diffInMinutes($start, false) <= (int) config('notificaciones.confirm_window_minutes', 15) || AttendanceConfirmation::confirmed($appointment)) {
                     continue;
                 }
+                if ($appointment->status === 'confirmada') {
+                    // Ya tiene confirmación o reprogramación con todos los datos: no se manda un recordatorio tardío aparte.
+                    continue;
+                }
                 $at = now();
                 $early = true;
                 // Cita pendiente: quien llama (reserva, reprogramación o reactivación) manda en este mismo momento
                 // un mensaje que ya pide responder SÍ. El recordatorio no sale aparte (eran dos mensajes a la vez);
                 // queda registrado como enviado para que corran igual los 15 minutos para confirmar.
-                $covered = $appointment->status === 'pendiente';
+                $covered = true;
             }
             [$title, $body] = $texts[$minutesBefore] ?? ['Recordatorio de tu cita', "Tu cita con {$barber} es a las {$hour}"];
             $left = (int) ceil(now()->diffInMinutes($start, false));
@@ -617,7 +635,7 @@ class ClientNotifier
      * $covered: el contenido ya lo lleva otro mensaje enviado ahora mismo. Se registra como enviado
      * (cuenta para las reglas de asistencia) pero no se manda.
      */
-    public function queue(Model $subject, string $type, string $title, string $body, ?Carbon $at = null, int $ttlMinutes = 60, string $stamp = '', ?string $url = null, ?array $only = null, ?string $pushBody = null, bool $covered = false): void
+    public function queue(Model $subject, string $type, string $title, string $body, ?Carbon $at = null, int $ttlMinutes = 60, string $stamp = '', ?string $url = null, ?array $only = null, ?string $pushBody = null, bool $covered = false, bool $refreshPending = false): void
     {
         $at = $at ?: now();
         $channels = ['push'];
@@ -662,12 +680,22 @@ class ClientNotifier
             try {
                 $existing = ClientNotification::where('dedupe_key', $key)->first();
                 if ($existing) {
-                    // Ya existe: solo se reactiva si estaba cancelada (p. ej. la cita volvió a su hora original).
-                    if ($existing->status !== ClientNotification::CANCELLED) {
+                    if ($existing->status === ClientNotification::CANCELLED) {
+                        $existing->update($attributes);
+                        $row = $existing;
+                    } elseif ($existing->status === ClientNotification::PENDING && $refreshPending) {
+                        $refresh = $attributes;
+                        unset($refresh['status'], $refresh['attempts'], $refresh['last_error']);
+                        if (! $existing->scheduled_for || ! $existing->scheduled_for->equalTo($at)) {
+                            $refresh['attempts'] = 0;
+                            $refresh['last_error'] = null;
+                        }
+                        $existing->update($refresh);
+                        $row = $existing;
+                    } else {
+                        // Ya existe: solo se reactiva si estaba cancelada (p. ej. la cita volvió a su hora original).
                         continue;
                     }
-                    $existing->update($attributes);
-                    $row = $existing;
                 } else {
                     $row = ClientNotification::create($attributes + ['dedupe_key' => $key]);
                 }
@@ -787,9 +815,32 @@ class ClientNotifier
             return false;
         }
 
-        if ($subject instanceof Turn && in_array($notification->type, self::ARRIVAL_TYPES, true)) {
+        if ($subject instanceof Appointment && in_array($notification->type, self::REMINDER_TYPES, true)) {
+            if (! in_array($subject->status, ['pendiente', 'confirmada'], true)) {
+                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'La cita ya no está activa: recordatorio cancelado.']);
+
+                return false;
+            }
+
+            if ($subject->startsAt()->lte(now())) {
+                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'La cita ya comenzó: recordatorio vencido.']);
+
+                return false;
+            }
+        }
+
+        if ($subject instanceof Turn && in_array($notification->type, array_merge(self::ARRIVAL_TYPES, ['turn_reminder', 'turn_next']), true)) {
             if ($subject->status !== 'esperando') {
-                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'El turno ya no está en espera: aviso de llegada cancelado.']);
+                $reason = in_array($notification->type, self::ARRIVAL_TYPES, true)
+                    ? 'El turno ya no está en espera: aviso de llegada cancelado.'
+                    : 'El turno ya no está en espera: recordatorio cancelado.';
+                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => $reason]);
+
+                return false;
+            }
+
+            if (! $subject->turn_date || ! $subject->turn_date->isSameDay(now())) {
+                $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'El turno no corresponde a la fecha actual: aviso cancelado.']);
 
                 return false;
             }
@@ -892,8 +943,8 @@ class ClientNotifier
 
                 return false;
             }
-        } elseif (! $subject->whatsapp_consent || blank($subject->client_phone)) {
-            $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'Sin autorización o sin teléfono.']);
+        } elseif (! $subject->whatsapp_consent || $this->validPhone($subject->client_phone) === '') {
+            $notification->update(['status' => ClientNotification::CANCELLED, 'last_error' => 'Sin autorización o sin teléfono válido.']);
 
             return false;
         }
@@ -969,6 +1020,13 @@ class ClientNotifier
             // Los avisos operativos del turno siguen reintentando mientras estén vigentes:
             // una caída breve de Evolution no puede dejar al cliente sin su llamado.
             $maxAttempts = max($maxAttempts, (int) config('notificaciones.operational_max_attempts', 10));
+        }
+        if ($notification->channel === 'whatsapp'
+            && $notification->notifiable_type === (new Appointment)->getMorphClass()
+            && in_array($notification->type, self::REMINDER_TYPES, true)) {
+            // El recordatorio de cita tiene 20 minutos de vigencia: una caída temporal de Evolution
+            // no debe agotar los 3 intentos generales en el primer minuto.
+            $maxAttempts = max($maxAttempts, (int) config('notificaciones.reminder_max_attempts', 10));
         }
         $notification->update([
             'attempts' => $attempts,
