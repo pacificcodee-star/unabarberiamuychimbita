@@ -15,7 +15,6 @@ use App\Models\WhatsAppMessage;
 use App\Services\BusinessHours;
 use App\Services\ClientBookingActions;
 use App\Services\ClientNotifier;
-use App\Services\Surveys\SurveyConversation;
 use App\Services\TurnQueueService;
 use App\Services\TurnService;
 use App\Services\WhatsAppService;
@@ -223,13 +222,6 @@ class WhatsappBotService
 
         $flow = $this->flowForConversation($conversation);
         $step = (string) ($flow['step'] ?? '');
-
-        if ($step !== 'advisor' && (! str_starts_with($step, 'book_') || $step === 'book_done') && $conversation->hasRealPhone()) {
-            $surveyReply = app(SurveyConversation::class)->handle($conversation->realPhone(), $text);
-            if ($surveyReply !== null) {
-                return $surveyReply;
-            }
-        }
 
         // "SÍ" confirma la cita pendiente aunque quede un menú abierto de una conversación anterior:
         // el mensaje de la reserva se responde a veces después de haber usado el bot. Solo se exceptúan
