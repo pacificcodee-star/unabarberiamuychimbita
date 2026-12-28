@@ -56,7 +56,10 @@ class EvolutionWebhookController extends Controller
             }
         } catch (Throwable $e) {
             Log::error('Error procesando webhook de Evolution', ['event' => $event, 'error' => $e->getMessage()]);
-            if ($event === 'messages.upsert' && config('services.evolution.queue_incoming')) {
+            // No confirmar la recepción de un mensaje entrante si falló su guardado o
+            // el despacho del trabajo. Evolution puede reintentar el evento; recordIncoming()
+            // deduplica por evolution_id, así que el reintento no duplica mensajes ya guardados.
+            if ($event === 'messages.upsert') {
                 return response()->json(['ok' => false], 503);
             }
         }

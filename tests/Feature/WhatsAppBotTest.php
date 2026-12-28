@@ -71,6 +71,26 @@ class WhatsAppBotTest extends TestCase
         Http::assertNothingSent();
     }
 
+    public function test_webhook_no_confirma_un_mensaje_entrante_si_falla_el_guardado(): void
+    {
+        $this->instance(WhatsAppInbox::class, \Mockery::mock(WhatsAppInbox::class, function ($mock) {
+            $mock->shouldReceive('recordIncoming')
+                ->once()
+                ->with(\Mockery::type('array'))
+                ->andThrow(new \RuntimeException('database unavailable'));
+        }));
+
+        $this->postJson('/webhook/evolution', [
+            'event' => 'messages.upsert',
+            'apikey' => self::APIKEY,
+            'data' => [
+                'key' => ['remoteJid' => '573001234567@s.whatsapp.net', 'fromMe' => false, 'id' => 'FALLA-GUARDADO'],
+                'message' => ['conversation' => 'hola'],
+                'messageTimestamp' => now()->getTimestamp(),
+            ],
+        ])->assertStatus(503)->assertJson(['ok' => false]);
+    }
+
     public function test_vps_encola_una_sola_respuesta_y_confirma_recepcion_sin_esperar_whatsapp(): void
     {
         config(['services.evolution.queue_incoming' => true, 'services.evolution.reply_delay_seconds' => 3]);
