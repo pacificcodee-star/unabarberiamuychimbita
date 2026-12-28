@@ -73,11 +73,11 @@ class WhatsAppBotTest extends TestCase
 
     public function test_webhook_no_confirma_un_mensaje_entrante_si_falla_el_guardado(): void
     {
-        $this->instance(WhatsAppInbox::class, \\Mockery::mock(WhatsAppInbox::class, function ($mock) {
+        $this->instance(WhatsAppInbox::class, \Mockery::mock(WhatsAppInbox::class, function ($mock) {
             $mock->shouldReceive('recordIncoming')
                 ->once()
-                ->with(\\Mockery::type('array'))
-                ->andThrow(new \\RuntimeException('database unavailable'));
+                ->with(\Mockery::type('array'))
+                ->andThrow(new \RuntimeException('database unavailable'));
         }));
 
         $this->postJson('/webhook/evolution', [
