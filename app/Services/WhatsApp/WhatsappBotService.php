@@ -3860,8 +3860,10 @@ class WhatsappBotService
     }
 
     // ------------------------------------------------------------------------------------------
-    // Estado del flujo en caché (30 minutos)
+    // Estado del flujo en caché (24 horas; se renueva con cada interacción)
     // ------------------------------------------------------------------------------------------
+
+    private const FLOW_TTL_MINUTES = 24 * 60;
 
     /**
      * Lee el flujo por teléfono cuando ya está disponible. Si antes la conversación solo tenía
@@ -3907,7 +3909,7 @@ class WhatsappBotService
 
     private function saveFlow(string $identity, array $flow): void
     {
-        Cache::put($this->flowKey($identity), $flow, now()->addMinutes(30));
+        Cache::put($this->flowKey($identity), $flow, now()->addMinutes(self::FLOW_TTL_MINUTES));
     }
 
     private function clearFlow(string $identity): void

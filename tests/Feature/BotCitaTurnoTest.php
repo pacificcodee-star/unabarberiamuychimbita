@@ -284,6 +284,29 @@ class BotCitaTurnoTest extends TestCase
         $this->assertSame(0, Turn::count());
     }
 
+    public function test_retoma_la_fecha_elegida_si_el_cliente_responde_despues_de_30_minutos(): void
+    {
+        $this->escribir('hola');
+        $this->escribir('1');            // agendar cita
+        $this->escribir('Andres Quinones'); // nombre
+        $this->escribir('1');            // servicio
+        $fechas = $this->escribir('1');  // barbero
+        $this->assertStringContainsString('Selecciona la fecha', $fechas);
+
+        $this->travel(38)->minutes();    // el cliente pausa la conversación
+
+        $horas = $this->escribir('1');   // primera fecha de la lista
+        $this->assertStringContainsString('Estos son los horarios disponibles', $horas);
+        $this->assertStringNotContainsString('nombre y apellido', $horas);
+
+        $this->escribir('1');            // primer horario
+        $this->escribir('1');            // confirmar
+
+        $cita = Appointment::sole();
+        $this->assertSame('Andres Quinones', $cita->client_name);
+        $this->assertSame('confirmada', $cita->status);
+    }
+
     public function test_cita_por_el_bot_a_pocos_minutos_se_confirma_sola_con_su_propio_mensaje(): void
     {
         $this->travelTo(Carbon::parse('2026-11-18 10:23:00')); // la próxima hora libre es 10:30 (7 minutos)
