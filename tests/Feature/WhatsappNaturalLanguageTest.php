@@ -282,9 +282,9 @@ class WhatsappNaturalLanguageTest extends TestCase
             Service::create(['name' => 'Extra '.$i, 'price' => 20000, 'duration_minutes' => 30, 'active' => true]);
         }
         Service::create(['name' => 'Servicio infantil', 'price' => 20000, 'duration_minutes' => 30, 'active' => true]);
-        $this->ocupar('15:00', 'pendiente');
-        $this->ocupar('16:00', 'confirmada');
-        $this->ocupar('17:00', 'pendiente');
+        foreach (['15:00', '15:30', '16:00', '16:30', '17:00'] as $hora) {
+            $this->ocupar($hora, 'pendiente');
+        }
         $this->escribir('Hola');
         $this->escribir('1');
         $this->assertStringContainsString('1️⃣1️⃣ *Servicio infantil*', $this->escribir('Ana Gomez'));
@@ -296,7 +296,7 @@ class WhatsappNaturalLanguageTest extends TestCase
             $this->assertStringNotContainsString('4:00', $message);
             $this->assertStringNotContainsString('confirmada', $message);
         }
-        $this->assertDatabaseCount('appointments', 3);
+        $this->assertDatabaseCount('appointments', 5);
         $this->assertStringContainsString('8:00 a. m.', $this->escribir('El 1 de enero'));
         $this->assertStringContainsString('Revisa los detalles', $this->escribir('A las 9 am'));
         $this->escribir('sí');
@@ -324,11 +324,14 @@ class WhatsappNaturalLanguageTest extends TestCase
         foreach (['A las 4', '¿Disponible a las 4 pm?', 'Para mañana a las cuatro de la tarde'] as $text) {
             $reply = $this->escribir($text);
             $this->assertStringContainsString('horarios disponibles', $reply);
-            $this->assertStringNotContainsString('4:00 p. m.', $reply);
+            $this->assertStringNotContainsString('4:00 p. m. –', $reply);
+            $this->assertNotContains('16:00', Cache::get('wa.bot.flow.573001234567')['data']['slots']);
             $this->assertSame($web, Cache::get('wa.bot.flow.573001234567')['data']['slots']);
         }
         $otra->update(['status' => 'cancelada']);
-        $this->assertStringContainsString('4:00 p. m.', $this->escribir('A las 4'));
+        $confirmacion = $this->escribir('A las 4');
+        $this->assertStringContainsString('Revisa los detalles de tu reserva', $confirmacion);
+        $this->assertStringContainsString('4:00 p. m.', $confirmacion);
         $this->ocupar('16:00', 'confirmada');
         $this->assertStringContainsString('ya no se encuentra disponible', $this->escribir('Sí'));
         $this->assertDatabaseMissing('appointments', ['client_name' => 'Ana Gomez']);

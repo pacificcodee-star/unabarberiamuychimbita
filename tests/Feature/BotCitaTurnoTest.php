@@ -568,10 +568,16 @@ class BotCitaTurnoTest extends TestCase
         $this->escribir('1'); // barbero
         $horas = $this->escribir('1'); // hoy; muestra horas según la duración
 
-        $this->assertStringContainsString('6:30 p. m.', $horas);
-        $this->assertStringNotContainsString('7:00 p. m.', $horas);
-        $this->assertStringNotContainsString('7:30 p. m.', $horas);
-        $this->assertSame('18:30', last(Cache::get('wa.bot.flow.573001234567')['data']['slots']));
+        $this->assertStringContainsString('6:30 p. m. – 8:00 p. m.', $horas);
+        $this->assertStringContainsString('10:00 a. m. – 11:30 a. m.', $horas);
+        $this->assertStringNotContainsString('9:00 a. m. –', $horas);
+        $this->assertStringNotContainsString('7:00 p. m. –', $horas);
+        $this->assertStringNotContainsString('7:30 p. m. –', $horas);
+        $slots = Cache::get('wa.bot.flow.573001234567')['data']['slots'];
+        $this->assertSame('10:00', $slots[0]);
+        $this->assertSame('18:30', last($slots));
+        $this->assertNotContains('19:00', $slots);
+        $this->assertNotContains('19:30', $slots);
     }
 
     public function test_el_bot_muestra_el_tiempo_liberado_por_una_cita_finalizada_antes(): void
@@ -601,8 +607,8 @@ class BotCitaTurnoTest extends TestCase
         $this->escribir('1'); // barbero
         $horas = $this->escribir('1'); // hoy
 
-        $this->assertStringContainsString('11:31 a. m.', $horas);
-        $this->assertContains('11:31', Cache::get('wa.bot.flow.573001234567')['data']['slots']);
+        $this->assertStringContainsString('11:30 a. m. – 1:40 p. m.', $horas);
+        $this->assertContains('11:30', Cache::get('wa.bot.flow.573001234567')['data']['slots']);
     }
 
     public function test_ampliar_el_cierre_actualiza_las_horas_de_un_flujo_abierto(): void

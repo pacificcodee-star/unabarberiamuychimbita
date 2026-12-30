@@ -573,23 +573,52 @@
                 if (!result || !Array.isArray(result.times)) throw Object.assign(new Error('agenda'), { kind: 'server' });
                 if (current !== requestId) return;
                 const displayed = Array.from(slots.querySelectorAll('input')).map(input => input.value);
-                if (quiet && JSON.stringify(displayed) === JSON.stringify(result.times) && displayed.length) return;
+                if (quiet && JSON.stringify(displayed) === JSON.stringify(result.times)) return;
                 // Conserva la hora elegida (o la del borrador restaurado) al volver a cargar la agenda.
                 const selected = slots.dataset.selected || slots.querySelector('input:checked')?.value || '';
                 if (!result.times.length) {
-                    status('bi-calendar-x', 'No hay horas disponibles para este día. Prueba otra fecha u otro barbero.');
+                    const next = result.next;
+                    const message = next
+                        ? `No hay horas disponibles para este día. Siguiente fecha libre: ${next.date_label} (${next.label}).`
+                        : 'No hay horas disponibles para este día ni en los próximos 30 días con este barbero. Prueba otro barbero o servicio.';
+                    status('bi-calendar-x', message);
+                    if (next) {
+                        const box = slots.querySelector('.slot-status');
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'btn btn-ghost-light btn-sm';
+                        button.textContent = 'Ver esa fecha';
+                        button.setAttribute('aria-label', `Ir a ${next.date_label}`);
+                        button.addEventListener('click', () => {
+                            date.value = next.date;
+                            slots.dataset.selected = '';
+                            document.dispatchEvent(new Event('booking:draft-restored'));
+                        });
+                        box.appendChild(button);
+                    }
                     help.textContent = '';
                 } else {
-                    const items = result.times.map((slot, index) => {
+                    const slotData = Array.isArray(result.slots) && result.slots.length
+                        ? result.slots
+                        : result.times.map((slot) => ({ start: slot, label: to12h(slot) }));
+                    const items = slotData.map((slot, index) => {
                         const wrap = document.createElement('div');
                         wrap.className = 'slot';
-                        const id = `slot-${slot.replace(':', '')}`;
-                        wrap.innerHTML = `<input type="radio" name="appointment_time" id="${id}" value="${slot}" ${index === 0 ? 'required' : ''}><label for="${id}"></label>`;
-                        wrap.querySelector('label').textContent = to12h(slot);
+                        const id = `slot-${slot.start.replace(':', '')}`;
+                        wrap.innerHTML = `<input type="radio" name="appointment_time" id="${id}" value="${slot.start}" ${index === 0 ? 'required' : ''}><label for="${id}"><span class="slot-start"></span><span class="slot-end"></span></label>`;
+                        const label = wrap.querySelector('label');
+                        if (slot.end_label) {
+                            label.querySelector('.slot-start').textContent = slot.start_label;
+                            label.querySelector('.slot-end').textContent = `– ${slot.end_label}`;
+                            label.setAttribute('aria-label', slot.label);
+                        } else {
+                            label.querySelector('.slot-start').textContent = to12h(slot.start);
+                            label.querySelector('.slot-end').remove();
+                        }
                         const input = wrap.querySelector('input');
-                        input.dataset.label = to12h(slot);
+                        input.dataset.label = slot.label || to12h(slot.start);
                         input.required = true;
-                        if (slot === selected) input.checked = true;
+                        if (slot.start === selected) input.checked = true;
                         return wrap;
                     });
                     slots.replaceChildren(...items);

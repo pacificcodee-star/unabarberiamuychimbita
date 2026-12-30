@@ -340,6 +340,65 @@ class TurnQueueService
             ->exists();
     }
 
+    /**
+     * Intervalos que ocupan los turnos abiertos del barbero en una fecha.
+     * Hoy se calcula con la misma fila que usa la cola (margen de llegada + duración);
+     * en otra fecha abierta se reserva el día completo por seguridad, porque el turno no tiene hora.
+     *
+     * @return list<array{0: Carbon, 1: Carbon}>
+     */
+    public function occupiedRanges(int $barberId, string $date): array
+    {
+        $turns = Turn::query()
+            ->with('service')
+            ->where('barber_id', $barberId)
+            ->whereDate('turn_date', $date)
+            ->whereIn('status', self::OPEN)
+            ->orderBy('turn_number')
+            ->get();
+
+        if ($turns->isEmpty()) {
+            return [];
+        }
+
+        $now = now();
+        $day = Carbon::parse($date)->startOfDay();
+        if ($date !== $now->toDateString()) {
+            return [[$day->copy(), $day->copy()->endOfDay()->addSecond()]];
+        }
+
+        $grace = $this->graceMinutes();
+        $cursor = $now->copy();
+        $ranges = [];
+
+        foreach ($turns as $turn) {
+            $duration = $this->durationMinutes($turn);
+
+            if ($turn->status === 'atendiendo') {
+                $start = $turn->started_at ?: $turn->called_at ?: $now->copy();
+                $end = $start->copy()->addMinutes($duration);
+                if ($end->gt($now)) {
+                    $ranges[] = [$start->copy(), $end];
+                }
+                $cursor = $end->gt($cursor) ? $end->copy() : $cursor->copy();
+            } elseif ($turn->status === 'llamado') {
+                $called = $turn->called_at ?: $turn->updated_at ?: $now->copy();
+                $from = $called->lt($now) ? $now->copy() : $called->copy();
+                $start = $this->expectedStart($turn);
+                $end = ($start->gt($now) ? $start : $now->copy())->addMinutes($duration);
+                $ranges[] = [$from, $end];
+                $cursor = $end->gt($cursor) ? $end->copy() : $cursor->copy();
+            } else {
+                $callAt = $cursor->copy();
+                $endAt = $callAt->copy()->addMinutes($grace + $duration);
+                $ranges[] = [$callAt, $endAt];
+                $cursor = $endAt->copy();
+            }
+        }
+
+        return $ranges;
+    }
+
     private function openTurns(int $barberId)
     {
         return Turn::query()

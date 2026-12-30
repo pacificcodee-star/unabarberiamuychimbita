@@ -265,16 +265,20 @@
 #service-dialog .cal-day.is-today:not(.is-selected) { color: var(--booking-blue, #1d4ed8); }
 #service-dialog .cal-day:focus-visible, #service-dialog .cal-nav:focus-visible { outline: 2px solid var(--booking-blue, #1d4ed8); outline-offset: 1px; }
 /* Horas: rejilla pareja (4 columnas en computador y celulares normales, 3 en pantallas muy angostas);
-   cada hora cabe completa dentro de su píldora. */
-#service-dialog .slot-card { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; gap: .4rem; grid-template-columns: repeat(auto-fill, minmax(4.6rem, 1fr)); }
+   cada franja muestra inicio y fin completos dentro de su píldora. */
+#service-dialog .slot-card { padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; gap: .4rem; grid-template-columns: repeat(auto-fill, minmax(5.2rem, 1fr)); }
 #service-dialog .slot-card .slot { min-width: 0; }
-#service-dialog .slot-card .slot label { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 2.5rem; padding: 0 .25rem; border: 1px solid rgba(21, 18, 14, .1); border-radius: .7rem; background: rgba(255, 255, 255, .7); color: #2a251e; font-size: .8rem; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; }
+#service-dialog .slot-card .slot label { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; width: 100%; min-height: 2.8rem; padding: .2rem .15rem; border: 1px solid rgba(21, 18, 14, .1); border-radius: .7rem; background: rgba(255, 255, 255, .7); color: #2a251e; font-size: .74rem; font-weight: 600; line-height: 1.15; font-variant-numeric: tabular-nums; letter-spacing: -.01em; text-align: center; }
+#service-dialog .slot-card .slot-end { font-size: .64rem; font-weight: 500; opacity: .72; }
 #service-dialog .slot-card .slot input:hover + label { background: #fff; border-color: rgba(29, 78, 216, .35); }
 #service-dialog .slot-card .slot input:focus-visible + label { outline: 2px solid var(--booking-blue, #1d4ed8); outline-offset: 2px; }
 #service-dialog .slot-card .slot input:checked + label { background: var(--booking-blue, #1d4ed8); border-color: var(--booking-blue, #1d4ed8); color: #fff; }
-#service-dialog .slot-card .slot-skeleton { min-height: 2.5rem; border-radius: .7rem; background: linear-gradient(90deg, rgba(21, 18, 14, .05) 0%, rgba(255, 255, 255, .7) 50%, rgba(21, 18, 14, .05) 100%); background-size: 200% 100%; }
-#service-dialog .slot-card .slot-status { grid-column: 1 / -1; border: 1px dashed rgba(21, 18, 14, .18); border-radius: .7rem; background: transparent; color: rgba(21, 18, 14, .66); font-size: .84rem; }
+#service-dialog .slot-card .slot-skeleton { min-height: 2.8rem; border-radius: .7rem; background: linear-gradient(90deg, rgba(21, 18, 14, .05) 0%, rgba(255, 255, 255, .7) 50%, rgba(21, 18, 14, .05) 100%); background-size: 200% 100%; }
+#service-dialog .slot-card .slot-status { grid-column: 1 / -1; flex-wrap: wrap; align-items: center; border: 1px dashed rgba(21, 18, 14, .18); border-radius: .7rem; background: transparent; color: rgba(21, 18, 14, .66); font-size: .84rem; }
 #service-dialog .slot-card .slot-status i { color: var(--booking-blue, #1d4ed8); }
+#service-dialog .slot-card .rs-next-date { margin-left: auto; border: 0; border-radius: 999px; padding: .45rem .85rem; background: var(--booking-blue, #1d4ed8); color: #fff; font-size: .76rem; font-weight: 600; cursor: pointer; }
+#service-dialog .slot-card .rs-next-date:hover { filter: brightness(1.08); }
+#service-dialog .slot-card .rs-next-date:focus-visible { outline: 2px solid var(--booking-blue, #1d4ed8); outline-offset: 2px; }
 /* Volver y Guardar quedan siempre a la vista al pie del diálogo, sobre el mismo crema. */
 .service-dialog-actions { position: sticky; bottom: calc(-1 * var(--dlg-pad)); z-index: 1; display: flex; justify-content: flex-end; gap: .5rem; margin: .25rem calc(-1 * var(--dlg-pad)) calc(-1 * var(--dlg-pad)); padding: .75rem var(--dlg-pad) var(--dlg-pad); border-top: 1px solid var(--line); background: var(--dlg-bg); }
 .service-dialog-actions .btn { min-height: 2.6rem; border-radius: 999px; padding-inline: 1.1rem; font-size: .8rem; white-space: nowrap; }

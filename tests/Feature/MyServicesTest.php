@@ -67,7 +67,10 @@ class MyServicesTest extends TestCase
         $occupied = Appointment::reserveSlot(['barber_id' => $barber->id, 'client_name' => 'Otra persona',
             'appointment_date' => '2026-11-19', 'appointment_time' => '11:00', 'status' => 'pendiente']);
         BarberUnavailability::create(['barber_id' => $barber->id, 'date' => '2026-11-19', 'start_time' => '12:00', 'end_time' => '12:30']);
-        $this->getJson('/reservar/horarios?date=2026-11-19&barber_id='.$barber->id)->assertJsonMissing(['11:00'])->assertJsonMissing(['12:00']);
+        $available = $this->getJson('/reservar/horarios?date=2026-11-19&barber_id='.$barber->id)->assertOk()->json('times');
+        $this->assertNotContains('11:00', $available);
+        $this->assertNotContains('12:00', $available);
+        $this->assertContains('10:30', $available); // Hueco exacto antes de las 11:00.
         foreach (['11:00', '12:00', '11:15'] as $time) {
             $this->postJson($action.'reprogramar', ['appointment_date' => '2026-11-19', 'appointment_time' => $time])->assertJsonValidationErrors('appointment_time');
         }

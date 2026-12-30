@@ -9,6 +9,7 @@ use App\Models\Service;
 use App\Models\StaffNotification;
 use App\Models\Turn;
 use App\Models\User;
+use App\Services\AvailabilityService;
 use App\Services\BusinessHours;
 use App\Services\ClientNotifier;
 use App\Services\TurnService;
@@ -51,9 +52,18 @@ class PublicBookingController extends Controller
             throw ValidationException::withMessages(['service_id' => 'Ese barbero no ofrece el servicio seleccionado.']);
         }
 
-        return response()->json([
-            'times' => Appointment::availableTimes($barber, Carbon::parse($data['date'])->toDateString(), $own?->id, $serviceId),
-        ])->header('Cache-Control', 'no-store');
+        $date = Carbon::parse($data['date'])->toDateString();
+        $availability = app(AvailabilityService::class);
+        $slots = $availability->availableSlots($barber, $date, $serviceId, $own?->id);
+        $payload = [
+            'times' => array_column($slots, 'start'),
+            'slots' => $slots,
+        ];
+        if ($slots === []) {
+            $payload['next'] = $availability->nextAvailable($barber, $serviceId, $date, $own?->id);
+        }
+
+        return response()->json($payload)->header('Cache-Control', 'no-store');
     }
 
     public function index(Request $request)

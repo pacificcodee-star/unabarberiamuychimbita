@@ -119,7 +119,7 @@ class AppointmentScheduleTest extends TestCase
         }
     }
 
-    public function test_una_cita_no_puede_solaparse_ni_empezar_justo_cuando_termina_otra(): void
+    public function test_una_cita_no_puede_solaparse_y_aprovecha_el_hueco_exacto_al_terminar_otra(): void
     {
         $this->hours('thu', '8:00 a. m. - 8:00 p. m.');
         $barber = $this->barber();
@@ -130,11 +130,11 @@ class AppointmentScheduleTest extends TestCase
         $this->assertNotContains('08:30', $slots);
         $this->assertContains('09:00', $slots);
         $this->assertRejected($this->attributes($barber, '2026-11-19', '08:30', $service));
-        $this->assertRejected($this->attributes($barber, '2026-11-19', '08:45', $service));
-        $this->assertNotNull(Appointment::reserveSlot($this->attributes($barber, '2026-11-19', '08:46', $service)));
+        $this->assertRejected($this->attributes($barber, '2026-11-19', '08:44', $service));
+        $this->assertNotNull(Appointment::reserveSlot($this->attributes($barber, '2026-11-19', '08:45', $service)));
     }
 
-    public function test_tambien_se_rechaza_terminar_justo_cuando_empieza_la_siguiente(): void
+    public function test_se_permite_terminar_justo_cuando_empieza_la_siguiente(): void
     {
         $this->hours('thu', '8:00 a. m. - 8:00 p. m.');
         $barber = $this->barber();
@@ -142,8 +142,8 @@ class AppointmentScheduleTest extends TestCase
         Appointment::reserveSlot($this->attributes($barber, '2026-11-19', '10:00', $service));
 
         $this->assertRejected($this->attributes($barber, '2026-11-19', '09:30', $service));
-        $this->assertRejected($this->attributes($barber, '2026-11-19', '09:15', $service));
-        $this->assertNotNull(Appointment::reserveSlot($this->attributes($barber, '2026-11-19', '09:14', $service)));
+        $this->assertNotNull(Appointment::reserveSlot($this->attributes($barber, '2026-11-19', '09:15', $service)));
+        $this->assertRejected($this->attributes($barber, '2026-11-19', '09:14', $service));
     }
 
     public function test_canceladas_y_otros_barberos_no_bloquean(): void

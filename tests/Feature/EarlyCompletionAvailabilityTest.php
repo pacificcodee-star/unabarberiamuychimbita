@@ -238,7 +238,7 @@ class EarlyCompletionAvailabilityTest extends TestCase
             ->assertSessionHasNoErrors();
         $this->travel(90)->minutes(); // Fin real: 11:30; fin previsto: 12:10.
 
-        $this->assertNotContains('11:31', Appointment::availableTimes($barber, self::DAY, service: $long));
+        $this->assertNotContains('11:30', Appointment::availableTimes($barber, self::DAY, service: $long));
         $this->actingAs($this->admin)->get(route('appointments.index', ['date' => self::DAY]))
             ->assertOk()
             ->assertSee('Finalizar y cobrar', false)
@@ -260,17 +260,17 @@ class EarlyCompletionAvailabilityTest extends TestCase
         $this->assertSame(1, $appointment->statusEvents()->where('to_status', 'atendida')->count());
 
         $slots = Appointment::availableTimes($barber, self::DAY, service: $long);
-        $this->assertContains('11:31', $slots);
-        $this->assertNotContains('11:30', $slots); // Sigue existiendo el minuto mínimo de separación.
+        $this->assertContains('11:30', $slots);
+        $this->assertNotContains('11:00', $slots);
         $publicSlots = $this->getJson(route('public.booking.slots', [
             'barber_id' => $barber->id,
             'date' => self::DAY,
             'service_id' => $long->id,
         ]))->assertOk()->json('times');
-        $this->assertContains('11:31', $publicSlots);
+        $this->assertContains('11:30', $publicSlots);
 
-        $this->assertAppointmentRejected(fn () => $this->book($barber, $long, '11:30'));
-        $this->book($barber, $long, '11:31');
+        $this->book($barber, $long, '11:30');
+        $this->assertAppointmentRejected(fn () => $this->book($barber, $long, '11:31'));
         $this->assertSame(2, Appointment::count());
 
         $this->actingAs($this->admin)->get(route('appointments.index', ['date' => self::DAY]))
@@ -299,12 +299,12 @@ class EarlyCompletionAvailabilityTest extends TestCase
 
         $this->assertSame('10:45', $late->fresh()->occupiedUntil()->format('H:i'));
         $this->assertSame(45, $late->fresh()->occupiedMinutes());
-        $this->assertNotContains('10:45', Appointment::availableTimes($lateBarber, self::DAY, service: $service));
-        $this->assertContains('10:46', Appointment::availableTimes($lateBarber, self::DAY, service: $service));
+        $this->assertContains('10:45', Appointment::availableTimes($lateBarber, self::DAY, service: $service));
+        $this->assertNotContains('10:30', Appointment::availableTimes($lateBarber, self::DAY, service: $service));
 
         $roundedBarber = $this->barber('citas');
-        $rounded = $this->book($roundedBarber, $service, '10:00');
         $this->travelTo(Carbon::parse(self::DAY.' 10:00:00'));
+        $rounded = $this->book($roundedBarber, $service, '10:00');
         $this->actingAs($this->admin)->patch(route('appointments.attendance', $rounded), ['decision' => 'presente'])
             ->assertSessionHasNoErrors();
         $this->travel(30)->minutes();
@@ -312,7 +312,7 @@ class EarlyCompletionAvailabilityTest extends TestCase
         $rounded->update(['status' => 'atendida']);
 
         $this->assertSame('10:31', $rounded->fresh()->completedAt()->format('H:i'));
-        $this->assertNotContains('10:31', Appointment::availableTimes($roundedBarber, self::DAY, service: $service));
-        $this->assertContains('10:32', Appointment::availableTimes($roundedBarber, self::DAY, service: $service));
+        $this->assertContains('10:31', Appointment::availableTimes($roundedBarber, self::DAY, service: $service));
+        $this->assertNotContains('10:30', Appointment::availableTimes($roundedBarber, self::DAY, service: $service));
     }
 }

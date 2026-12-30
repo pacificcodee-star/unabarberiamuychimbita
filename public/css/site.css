@@ -598,7 +598,7 @@ textarea.form-control { min-height: 96px; }
 .slot input:focus-visible + label { outline: 2px solid var(--gold); outline-offset: 2px; }
 .slot input:checked + label { background: var(--gold); border-color: var(--gold); color: var(--ink); }
 .slot-skeleton { min-height: 48px; border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 50%, var(--surface-2) 100%); background-size: 200% 100%; animation: shimmer 1.2s ease-in-out infinite; }
-.slot-status { display: flex; align-items: flex-start; gap: 10px; padding: 16px 18px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); color: var(--text-muted); font-size: .88rem; }
+.slot-status { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 16px 18px; border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); color: var(--text-muted); font-size: .88rem; }
 .slot-status i { color: var(--gold); font-size: 1.05rem; line-height: 1.4; }
 .slot-status.is-error { border-color: rgba(224,122,106,.45); }
 .slot-status.is-error i { color: var(--danger); }

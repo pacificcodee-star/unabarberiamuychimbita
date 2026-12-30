@@ -1757,8 +1757,9 @@ class WhatsappBotService
             return $this->menuText();
         }
 
+        $minutes = $this->contextServiceMinutes($data);
         $lines = collect($slots)->values()
-            ->map(fn (string $slot, int $index) => KeycapNumber::format($index + 1).' '.$this->slotLabel($slot))
+            ->map(fn (string $slot, int $index) => KeycapNumber::format($index + 1).' '.$this->slotRangeLabel($slot, $minutes))
             ->implode("\n");
 
         return '¡Ya casi tenemos tu cita! 🕒'."\n\n"
@@ -2687,7 +2688,8 @@ class WhatsappBotService
             return '⚠️ No quedan horarios disponibles ese día.'."\n\n".'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
-        $lines = collect($slots)->values()->map(fn (string $slot, int $index) => KeycapNumber::format($index + 1).' '.$this->slotLabel($slot))->implode("\n");
+        $minutes = $this->contextServiceMinutes($data);
+        $lines = collect($slots)->values()->map(fn (string $slot, int $index) => KeycapNumber::format($index + 1).' '.$this->slotRangeLabel($slot, $minutes))->implode("\n");
 
         return '🕒 Horarios disponibles para el *'.$this->dateLabel(Carbon::parse($date)).'*:'."\n\n".$lines."\n\n"
             .'9️⃣9️⃣ ⬅️ Volver al paso anterior.'."\n"
@@ -3883,6 +3885,28 @@ class WhatsappBotService
         $time = Carbon::createFromFormat('H:i', $slot);
 
         return $time->format('g:i').' '.($time->hour >= 12 ? 'p. m.' : 'a. m.');
+    }
+
+    private function slotRangeLabel(string $slot, int $minutes): string
+    {
+        $startLabel = $this->slotLabel($slot);
+        if (! preg_match('/^\d{2}:\d{2}$/', $slot) || $minutes < 1) {
+            return $startLabel;
+        }
+
+        $end = Carbon::createFromFormat('H:i', $slot)->addMinutes($minutes);
+
+        return $startLabel.' – '.$this->slotLabel($end->format('H:i'));
+    }
+
+    private function contextServiceMinutes(array $data): int
+    {
+        $service = ! empty($data['service_id']) ? Service::find($data['service_id']) : null;
+        if (! $service && ! empty($data['appointment_id'])) {
+            $service = Appointment::with('service')->find($data['appointment_id'])?->service;
+        }
+
+        return app(BusinessHours::class)->serviceMinutes($service);
     }
 
     private function turnNumber(Turn $turn): string

@@ -234,9 +234,9 @@ class BusinessHoursAvailabilityTest extends TestCase
         $this->assertSame(0, Turn::count());
     }
 
-    // --- Sin choques: 8:45 → 8:46 ------------------------------------------------------------
+    // --- Sin choques: el hueco exacto se aprovecha -------------------------------------------
 
-    public function test_si_un_corte_termina_a_las_8_45_la_siguiente_cita_empieza_a_las_8_46(): void
+    public function test_si_un_corte_termina_a_las_8_45_la_siguiente_cita_empieza_a_las_8_45(): void
     {
         $this->setHours(['wed' => '8:00 a. m. - 6:00 p. m.']);
         $barber = $this->citaBarber();
@@ -245,18 +245,17 @@ class BusinessHoursAvailabilityTest extends TestCase
         $this->book($barber, $corte, self::WED, '08:00'); // 8:00 → 8:45
 
         $slots = Appointment::availableTimes($barber, self::WED, null, $corte);
-        $this->assertSame('08:46', $slots[0]);
+        $this->assertSame('08:45', $slots[0]);
         $this->assertNotContains('08:00', $slots);
         $this->assertNotContains('08:30', $slots);
         $this->assertContains('09:00', $slots); // la grilla sigue: 9:00 tampoco choca
 
-        $this->assertRejected(fn () => $this->book($barber, $corte, self::WED, '08:45'));
         $this->assertRejected(fn () => $this->book($barber, $corte, self::WED, '08:30'));
-        $this->book($barber, $corte, self::WED, '08:46');
+        $this->book($barber, $corte, self::WED, '08:45'); // termina exactamente cuando empieza a las 8:45
         $this->assertSame(2, Appointment::count());
     }
 
-    public function test_una_cita_tampoco_puede_terminar_justo_cuando_empieza_la_siguiente(): void
+    public function test_una_cita_que_termina_justo_cuando_empieza_la_siguiente_cabe(): void
     {
         $this->setHours(['wed' => '8:00 a. m. - 6:00 p. m.']);
         $barber = $this->citaBarber();
@@ -264,11 +263,11 @@ class BusinessHoursAvailabilityTest extends TestCase
 
         $this->book($barber, $corte, self::WED, '10:00');
 
-        // 9:30 + 30 min = 10:00, el mismo minuto en que empieza la otra: choca.
-        $this->assertNotContains('09:30', Appointment::availableTimes($barber, self::WED, null, $corte));
-        $this->assertRejected(fn () => $this->book($barber, $corte, self::WED, '09:30'));
-        $this->book($barber, $corte, self::WED, '09:29'); // termina a las 9:59
+        // 9:30 + 30 min = 10:00, justo antes de la cita de las 10:00: cabe completa.
+        $this->assertContains('09:30', Appointment::availableTimes($barber, self::WED, null, $corte));
+        $this->book($barber, $corte, self::WED, '09:30');
         $this->assertSame(2, Appointment::count());
+        $this->assertRejected(fn () => $this->book($barber, $corte, self::WED, '09:45')); // se cruza con las 10:00
     }
 
     public function test_reprogramar_una_cita_no_choca_consigo_misma(): void

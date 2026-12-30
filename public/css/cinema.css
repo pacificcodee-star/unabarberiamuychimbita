@@ -2755,14 +2755,26 @@ section.wg:not(:has(~ :not(section.wg, script))) {
     grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
 }
 .booking-page .booking-layout .slot-card .slot label {
-    min-height: 56px;
-    padding: 0 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1px;
+    min-height: 58px;
+    padding: 4px 10px;
     border: 1px solid #e4ecea;
     border-radius: 14px;
     background: #f4f8f7;
     color: #26303b;
-    font-size: .95rem;
-    white-space: nowrap;
+    font-size: .92rem;
+    font-weight: 600;
+    line-height: 1.15;
+    text-align: center;
+}
+.booking-page .booking-layout .slot-card .slot-end {
+    font-size: .76rem;
+    font-weight: 500;
+    opacity: .72;
 }
 .booking-page .booking-layout .slot-card .slot input:hover + label {
     background: #e9f3f0;
@@ -2783,6 +2795,8 @@ section.wg:not(:has(~ :not(section.wg, script))) {
     border-radius: 14px;
 }
 .booking-page .booking-layout .slot-card .slot-status {
+    flex-wrap: wrap;
+    align-items: center;
     border: 1px dashed #d9e4e1;
     border-radius: 14px;
     color: #59636f;
@@ -2797,8 +2811,9 @@ section.wg:not(:has(~ :not(section.wg, script))) {
     color: #26303b !important;
 }
 @media (max-width: 575.98px) {
-    .booking-page .booking-layout .slot-card { padding: 12px 6px; border-radius: 20px; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); }
-    .booking-page .booking-layout .slot-card .slot label { min-height: 56px; padding: 0 6px; border-radius: 12px; font-size: .88rem; }
+    .booking-page .booking-layout .slot-card { padding: 12px 6px; border-radius: 20px; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); }
+    .booking-page .booking-layout .slot-card .slot label { min-height: 58px; padding: 4px 4px; border-radius: 12px; font-size: .82rem; }
+    .booking-page .booking-layout .slot-card .slot-end { font-size: .68rem; }
 }
 
 /* =====================================================================

@@ -223,21 +223,46 @@
         try {
             const response = await fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' });
             if (!response.ok) throw Error();
-            const { times: free } = await response.json();
+            const { times: free, slots: slotDetails = [], next } = await response.json();
             if (request !== slotRequest || saving || !dialog.open) return;
             const shown = Array.from(times.querySelectorAll('input')).map(input => input.value);
-            if (quiet && JSON.stringify(shown) === JSON.stringify(free) && shown.length) return;
+            if (quiet && JSON.stringify(shown) === JSON.stringify(free)) return;
             const selected = chosenTime();
             if (!free.length) {
-                slotStatus('bi-calendar-x', 'No quedan horas libres ese día. Prueba otro día.');
+                const text = next
+                    ? `No hay horas libres ese día. Siguiente fecha libre: ${next.date_label} (${next.label}).`
+                    : 'No quedan horas libres ese día ni en los próximos 30 días. Prueba otro día.';
+                slotStatus('bi-calendar-x', text);
+                if (next) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'rs-next-date';
+                    button.textContent = 'Ver esa fecha';
+                    button.setAttribute('aria-label', `Ir a ${next.date_label}`);
+                    button.addEventListener('click', () => {
+                        if (cal.select(next.date)) loadTimes();
+                    });
+                    times.querySelector('.slot-status').appendChild(button);
+                }
             } else {
-                times.replaceChildren(...free.map(value => {
+                const slotData = Array.isArray(slotDetails) && slotDetails.length
+                    ? slotDetails
+                    : free.map((value) => ({ start: value, label: to12h(value) }));
+                times.replaceChildren(...slotData.map((slot) => {
                     const wrap = document.createElement('div');
                     wrap.className = 'slot';
-                    const id = `rs-slot-${value.replace(':', '')}`;
-                    wrap.innerHTML = `<input type="radio" name="appointment_time" id="${id}" value="${value}" required><label for="${id}"></label>`;
-                    wrap.querySelector('label').textContent = to12h(value);
-                    if (value === selected) wrap.querySelector('input').checked = true;
+                    const id = `rs-slot-${slot.start.replace(':', '')}`;
+                    wrap.innerHTML = `<input type="radio" name="appointment_time" id="${id}" value="${slot.start}" required><label for="${id}"><span class="slot-start"></span><span class="slot-end"></span></label>`;
+                    const label = wrap.querySelector('label');
+                    if (slot.end_label) {
+                        label.querySelector('.slot-start').textContent = slot.start_label;
+                        label.querySelector('.slot-end').textContent = `– ${slot.end_label}`;
+                        label.setAttribute('aria-label', slot.label);
+                    } else {
+                        label.querySelector('.slot-start').textContent = to12h(slot.start);
+                        label.querySelector('.slot-end').remove();
+                    }
+                    if (slot.start === selected) wrap.querySelector('input').checked = true;
                     return wrap;
                 }));
             }
@@ -316,7 +341,17 @@
         prev.addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() - 1, 1); render(); });
         next.addEventListener('click', () => { view = new Date(view.getFullYear(), view.getMonth() + 1, 1); render(); });
 
+        const select = (key) => {
+            if (!key || !canPick(fromKey(key))) return false;
+            date.value = key;
+            const base = fromKey(key);
+            view = new Date(base.getFullYear(), base.getMonth(), 1);
+            render();
+            return true;
+        };
+
         return {
+            select,
             // Abre en el día actual de la cita (si sigue disponible) o en el primer día que se pueda elegir.
             open(initial) {
                 let key = initial && canPick(fromKey(initial)) ? initial : '';

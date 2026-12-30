@@ -30,8 +30,11 @@ class WeeklyAvailabilityTest extends TestCase
 
         $this->assertSame([1, 3, 5], $barber->unavailabilities()->orderBy('weekday')->pluck('weekday')->all());
         foreach (['2026-11-23', '2026-11-25', '2026-11-27', '2026-11-30'] as $date) {
-            $this->getJson(route('public.booking.slots', ['date' => $date, 'barber_id' => $barber->id]))
-                ->assertOk()->assertJsonMissing(['13:00'])->assertJsonMissing(['14:30'])->assertJsonFragment(['15:00']);
+            $times = $this->getJson(route('public.booking.slots', ['date' => $date, 'barber_id' => $barber->id]))
+                ->assertOk()->json('times');
+            $this->assertNotContains('13:00', $times);
+            $this->assertNotContains('14:30', $times);
+            $this->assertContains('15:00', $times);
         }
         $this->assertContains('13:00', Appointment::availableTimes($barber, '2026-11-24'));
 

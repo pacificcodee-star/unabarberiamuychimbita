@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Models\Concerns\HasClientNotifications;
+use App\Services\AvailabilityService;
 use App\Services\BusinessHours;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
@@ -128,17 +129,19 @@ class Appointment extends Model
                 ]);
             }
 
-            // BusinessHours concentra el horario diario, la duración completa, los bloqueos del
-            // barbero y los conflictos. La comprobación ocurre con la fila del barbero bloqueada.
+            // AvailabilityService concentra el horario diario, la duración completa, los bloqueos del
+            // barbero, las citas, los turnos y los conflictos. La comprobación ocurre con la fila
+            // del barbero bloqueada.
             $hours = app(BusinessHours::class);
+            $availability = app(AvailabilityService::class);
             $minutes = $hours->serviceMinutes($service);
             // Un menú puede quedar abierto horas. Validar la franja completa bajo el mismo
             // bloqueo que el INSERT impide confirmar horas pasadas o retiradas de la grilla.
             if ($requireListedSlot) {
-                $slots = $hours->appointmentSlots($barber, $date, $minutes, $existing?->getKey());
+                $slots = array_column($availability->slots($barber, $date, $minutes, $existing?->getKey()), 'start');
                 $problem = in_array(substr($time, 0, 5), $slots, true) ? null : $message;
             } else {
-                $problem = $hours->appointmentProblem($barber, $date, $time, $minutes, $existing?->getKey(), $message);
+                $problem = $availability->problem($barber, $date, $time, $minutes, $existing?->getKey(), $message);
             }
 
             if ($problem !== null) {
@@ -164,21 +167,13 @@ class Appointment extends Model
 
     /**
      * Horas libres (HH:MM) para una cita con ese barbero ese día. La regla (horario del día leído de la
-     * base de datos, duración del servicio, sin choques con otras citas) vive en App\Services\BusinessHours.
+     * base de datos, duración del servicio, citas, turnos y bloqueos) vive en App\Services\AvailabilityService.
      */
     public static function availableTimes(User $barber, string $date, ?int $ignoreAppointmentId = null, Service|int|string|null $service = null): array
     {
-        $hours = app(BusinessHours::class);
-        if ($service !== null && $service !== '') {
-            $service = $service instanceof Service ? $service : Service::active()->find((int) $service);
-            if (! $service?->active || ! $barber->offersService($service->id)) {
-                return [];
-            }
-        }
+        $slots = app(AvailabilityService::class)->availableSlots($barber, $date, $service, $ignoreAppointmentId);
 
-        $minutes = $hours->serviceMinutes($service ?: null);
-
-        return $hours->appointmentSlots($barber, $date, $minutes, $ignoreAppointmentId);
+        return array_column($slots, 'start');
     }
 
     protected function casts(): array
