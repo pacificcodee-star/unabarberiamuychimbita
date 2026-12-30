@@ -175,7 +175,7 @@ class PublicBookingController extends Controller
             'appointment_time' => $data['appointment_time'],
             'status' => 'pendiente',
             'notes' => $data['notes'] ?? null,
-        ]);
+        ], requireListedSlot: true);
 
         $appointment->load(['service', 'barber']);
         ClientServiceAccess::remember($request, $appointment);

@@ -7,6 +7,7 @@ use App\Models\SiteSetting;
 use App\Models\User;
 use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
+use App\Support\BotLanguage;
 use App\Support\SiteUrl;
 
 /**
@@ -85,7 +86,20 @@ class Concierge
 
         $reply = $this->ai->chat($messages);
 
-        return $reply !== null ? $this->clean($reply) : null;
+        if ($reply === null) {
+            return null;
+        }
+
+        // El texto generativo sirve para asesoría de estilo. Ninguna promesa transaccional
+        // ni lista de horas del modelo (incluyendo una foto) es una respuesta de agenda.
+        $reply = $this->clean($reply);
+        $plain = BotLanguage::normalize(preg_replace('~https?://\S+~u', '', $reply));
+        if (preg_match('/\b(?:citas?|turnos?|agenda|horarios?|horas?|disponib\w*|cupos?|huecos?|libres?|ocupad\w*|confirm\w*|reservas?|reservad\w*|agendad\w*|cancel\w*|separad\w*|anotad\w*|registrad\w*|reprogram\w*|manana|hoy|lunes|martes|miercoles|jueves|viernes|sabado|domingo|am|pm|a las|te espero|te esperamos)\b/', $plain)
+            || preg_match('/\d\s*(?::|[ap]\.?\s*m)/iu', $reply)) {
+            return null;
+        }
+
+        return $reply;
     }
 
     /** @return array<int, array{role: string, content: string}> */

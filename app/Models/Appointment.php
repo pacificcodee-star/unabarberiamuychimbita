@@ -93,9 +93,9 @@ class Appointment extends Model
      *
      * @throws ValidationException con el error en 'appointment_time' si el horario está ocupado.
      */
-    public static function reserveSlot(array $attributes, ?self $existing = null, string $message = self::SLOT_TAKEN_MESSAGE): self
+    public static function reserveSlot(array $attributes, ?self $existing = null, string $message = self::SLOT_TAKEN_MESSAGE, bool $requireListedSlot = false): self
     {
-        return DB::transaction(function () use ($attributes, $existing, $message) {
+        return DB::transaction(function () use ($attributes, $existing, $message, $requireListedSlot) {
             $barber = User::barbers()->where('active', true)->where('attention_mode', 'citas')
                 ->whereKey($attributes['barber_id'])->lockForUpdate()->first();
             $date = Carbon::parse($attributes['appointment_date'])->toDateString();
@@ -131,14 +131,15 @@ class Appointment extends Model
             // BusinessHours concentra el horario diario, la duración completa, los bloqueos del
             // barbero y los conflictos. La comprobación ocurre con la fila del barbero bloqueada.
             $hours = app(BusinessHours::class);
-            $problem = $hours->appointmentProblem(
-                $barber,
-                $date,
-                $time,
-                $hours->serviceMinutes($serviceId ? (int) $serviceId : null),
-                $existing?->getKey(),
-                $message,
-            );
+            $minutes = $hours->serviceMinutes($service);
+            // Un menú puede quedar abierto horas. Validar la franja completa bajo el mismo
+            // bloqueo que el INSERT impide confirmar horas pasadas o retiradas de la grilla.
+            if ($requireListedSlot) {
+                $slots = $hours->appointmentSlots($barber, $date, $minutes, $existing?->getKey());
+                $problem = in_array(substr($time, 0, 5), $slots, true) ? null : $message;
+            } else {
+                $problem = $hours->appointmentProblem($barber, $date, $time, $minutes, $existing?->getKey(), $message);
+            }
 
             if ($problem !== null) {
                 Log::notice('reservas.horario_ocupado', [
@@ -168,7 +169,14 @@ class Appointment extends Model
     public static function availableTimes(User $barber, string $date, ?int $ignoreAppointmentId = null, Service|int|string|null $service = null): array
     {
         $hours = app(BusinessHours::class);
-        $minutes = $service === null || $service === '' ? $hours->defaultMinutes() : $hours->serviceMinutes($service instanceof Service ? $service : (int) $service);
+        if ($service !== null && $service !== '') {
+            $service = $service instanceof Service ? $service : Service::active()->find((int) $service);
+            if (! $service?->active || ! $barber->offersService($service->id)) {
+                return [];
+            }
+        }
+
+        $minutes = $hours->serviceMinutes($service ?: null);
 
         return $hours->appointmentSlots($barber, $date, $minutes, $ignoreAppointmentId);
     }

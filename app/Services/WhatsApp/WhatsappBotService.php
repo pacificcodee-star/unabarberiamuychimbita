@@ -15,6 +15,7 @@ use App\Models\WhatsAppMessage;
 use App\Services\BusinessHours;
 use App\Services\ClientBookingActions;
 use App\Services\ClientNotifier;
+use App\Services\Surveys\SurveyConversation;
 use App\Services\TurnQueueService;
 use App\Services\TurnService;
 use App\Services\WhatsAppService;
@@ -223,6 +224,14 @@ class WhatsappBotService
         $flow = $this->flowForConversation($conversation);
         $step = (string) ($flow['step'] ?? '');
 
+        // Una encuesta opcional nunca interpreta números del menú ni de una reserva.
+        if ($flow === null && config('encuestas.whatsapp') && $conversation->hasRealPhone()) {
+            $survey = app(SurveyConversation::class)->handle($conversation->realPhone(), $text);
+            if ($survey !== null) {
+                return $survey;
+            }
+        }
+
         // "SÍ" confirma la cita pendiente aunque quede un menú abierto de una conversación anterior:
         // el mensaje de la reserva se responde a veces después de haber usado el bot. Solo se exceptúan
         // los pasos que esperan texto (nombre, últimos dígitos del teléfono), donde la respuesta es otra cosa.
@@ -244,7 +253,7 @@ class WhatsappBotService
             }
         }
 
-        if ($saysYes && ! in_array($step, ['book_name', 'book_phone', 'cancel_name', 'cancel_verify'], true)) {
+        if ($saysYes && ! in_array($step, ['book_name', 'book_phone', 'book_service', 'book_barber', 'book_date', 'book_time', 'slot_taken', 'cancel_name', 'cancel_verify'], true)) {
             $confirmable = $flow === null || in_array($step, ['menu', 'done', 'book_done', 'cancel_done'], true);
             // Pendiente: se confirma siempre. Ya confirmada: solo fuera de un menú (ahí "sí" puede ser otra cosa).
             $appointment = $this->pendingAppointment($conversation->realPhone())
@@ -349,6 +358,18 @@ class WhatsappBotService
 
             if ($reply !== null) {
                 return $reply;
+            }
+
+            // Los datos del menú son referencias a lo que vio el cliente. Nunca
+            // se entrega una operación de agenda al generador de texto libre.
+            if (in_array($step, ['book_service', 'book_barber', 'book_date', 'book_time', 'book_confirm', 'slot_taken'], true)) {
+                $flow = $this->refreshAvailability($flow);
+                $this->saveFlow($conversation->botIdentity(), $flow);
+
+                return $this->render($conversation, $flow);
+            }
+            if (! in_array($step, ['menu', 'chat_open', 'style_reply'], true)) {
+                return $this->invalidOption($conversation, $flow);
             }
 
             $natural = $this->naturalReply($conversation, $text, $currentMessageId);
@@ -531,6 +552,14 @@ class WhatsappBotService
 
         if ($step === 'book_service') {
             $services = Service::query()->active()->orderBy('name')->get()->values();
+            // «11 con Jaider» es la opción 11 del menú, no una hora ni el nombre de un servicio.
+            if (preg_match('/^(\S+)\s+(?:con|cn|kon)\s+(.+)$/iu', trim($text), $parts)
+                && ($option = KeycapNumber::parse($parts[1])) !== null) {
+                $flow['data']['preferred_barber_id'] = $this->matchedBarberId($parts[2]);
+
+                return $this->handleBookService($conversation, $flow, $option);
+            }
+
             $key = BotLanguage::bestMatch($text, $services->pluck('name')->all());
 
             if ($key === null) {
@@ -569,108 +598,77 @@ class WhatsappBotService
             return $soonest ? $this->handleBookBarber($conversation, $flow, 0) : null;
         }
 
-        if ($step === 'book_date') {
-            $dates = array_values((array) ($data['dates'] ?? []));
-
-            if ($dates === []) {
-                return null;
-            }
-
-            $pref = BotLanguage::datePreference($text, $dates);
-
-            if (! $pref['any']) {
-                return null;
-            }
-
-            if ($pref['date'] === null) {
-                return '⚠️ Esa fecha no tiene horarios disponibles.'."\n\n".$this->bookingDateText($data);
-            }
-
-            $index = array_search($pref['date'], $dates, true);
-
-            if ($index === false) {
-                return null;
-            }
-
-            return $this->pickDateForBooking($conversation, $flow, (string) $pref['date'], (bool) $pref['soonest'], $text);
+        if (! in_array($step, ['book_date', 'book_time'], true)) {
+            return null;
         }
 
-        if ($step === 'book_time') {
-            $slots = array_values((array) ($data['slots'] ?? []));
-
-            if ($slots === []) {
-                return null;
-            }
-
-            $slot = BotLanguage::requestedSlot($text, $slots);
-
-            if ($slot === null) {
-                return null;
-            }
-
-            $index = array_search($slot, $slots, true);
-
-            if ($index === false) {
-                return null;
-            }
-
-            if (BotLanguage::wantsSoonest($t)) {
-                $flow['data']['auto_soonest'] = true;
-            }
-
-            return $this->handleBookTime($conversation, $flow, ((int) $index) + 1);
+        if (BotLanguage::asksCancel($t) || $this->containsExact($t, ['menu', 'asesor', 'cancelar', 'quiero un turno'])) {
+            return null;
         }
 
-        return null;
+        // Si ya eligió un día, «a las 4 de la tarde» no cambia la fecha a hoy.
+        $changeDay = BotLanguage::calendarDay($text) !== null
+            || $this->containsExact($t, ['hoy', 'pasado manana', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo'])
+            || preg_match('/(?<!la )\bmanana\b/', $t);
+        if ($step === 'book_time' && ! $changeDay) {
+            $flow = $this->refreshAvailability($flow);
+            $this->saveFlow($conversation->botIdentity(), $flow);
+            if ($flow['step'] !== 'book_time') {
+                return $this->unavailableDay($conversation, $flow, $data['date'] ?? null);
+            }
+
+            return $this->chooseTimeByText($conversation, $flow, $text);
+        }
+
+        // Una fecha escrita puede haber quedado libre después de mostrar el menú.
+        $barber = User::find($data['barber_id'] ?? 0);
+        $dates = $this->bookingDates($barber, serviceId: $data['service_id'] ?? null);
+        $pref = BotLanguage::datePreference($text, $dates);
+        $flow['data']['dates'] = $dates;
+        unset($flow['data']['time'], $flow['data']['slots'], $flow['data']['date']);
+        $flow['step'] = 'book_date';
+        $this->saveFlow($conversation->botIdentity(), $flow);
+        if ($dates === []) {
+            return $this->unavailableDay($conversation, $flow, null);
+        }
+        if (! $pref['any']) {
+            return $this->bookingDateText($flow['data']);
+        }
+        if ($pref['date'] === null) {
+            $calendar = array_map(fn ($i) => today()->addDays($i)->toDateString(), range(0, 13));
+
+            return $this->unavailableDay($conversation, $flow, BotLanguage::datePreference($text, $calendar)['date']);
+        }
+
+        return $this->showBookingDay($conversation, $flow, $barber, $pref['date'], $text);
     }
 
-    /**
-     * Toma una fecha pedida con palabras ("hoy", "el lunes", "mañana"): recalcula disponibilidad
-     * y, si el mensaje trae hora ("a las 3", "en la tarde") o pidió lo más pronto, avanza solo.
-     */
-    private function pickDateForBooking(WhatsAppConversation $conversation, array $flow, string $date, bool $soonest, string $text = ''): string
+    private function unavailableDay(WhatsAppConversation $conversation, array $flow, ?string $date): string
     {
-        $barber = User::find($flow['data']['barber_id'] ?? 0);
-        $serviceId = isset($flow['data']['service_id']) ? (int) $flow['data']['service_id'] : null;
-        $dates = $barber ? $this->bookingDates($barber, null, $serviceId) : [];
-        $flow['data']['dates'] = $dates;
+        $dates = $flow['data']['dates'] ?? [];
+        $day = $date ? 'El '.$this->dateLabel(Carbon::parse($date)) : 'Esa fecha';
+        $next = collect($dates)->first(fn ($candidate) => ! $date || $candidate > $date);
+        $alternative = $next ? ' Puedes elegir el '.$this->dateLabel(Carbon::parse($next)).'.' : '';
 
-        if ($dates === [] || ! in_array($date, $dates, true)) {
-            unset($flow['data']['date'], $flow['data']['slots'], $flow['data']['time']);
-            $flow = $this->enter($conversation->botIdentity(), $flow, 'book_date', $flow['data']);
+        return $day.' ya no tiene horarios disponibles para este servicio.'.$alternative."\n\n"
+            .($dates === [] ? $this->mainMenu($conversation) : $this->bookingDateText($flow['data']));
+    }
 
-            return '⚠️ Esa fecha ya no tiene horarios disponibles.'."\n\n"
-                .($dates === [] ? $this->menuText() : $this->bookingDateText($flow['data']));
+    private function chooseTimeByText(WhatsAppConversation $conversation, array $flow, string $text): string
+    {
+        $slots = $flow['data']['slots'];
+        $slot = BotLanguage::requestedSlot($text, $slots);
+        if ($slot === null) {
+            $lead = BotLanguage::hasRequestedTime($text) ? "Esa hora no está disponible. Elige otra de la lista.\n\n" : '';
+
+            return $lead.$this->bookingTimeText($flow['data']);
         }
 
-        $slots = Appointment::availableTimes($barber, $date, service: $serviceId);
-
-        if ($slots === []) {
-            unset($flow['data']['date'], $flow['data']['slots'], $flow['data']['time']);
-            $flow = $this->enter($conversation->botIdentity(), $flow, 'book_date', $flow['data']);
-
-            return '⚠️ Ese día ya no tiene horarios disponibles.'."\n\n".$this->bookingDateText($flow['data']);
+        if (BotLanguage::wantsSoonest($text) && ! BotLanguage::hasRequestedTime($text)) {
+            $flow['data']['auto_soonest'] = true;
         }
 
-        $flow['data']['date'] = $date;
-        $flow['data']['slots'] = $slots;
-
-        $slot = $soonest ? $slots[0] : ($text !== '' ? BotLanguage::requestedSlot($text, $slots) : null);
-
-        if ($slot !== null) {
-            $slotIndex = array_search($slot, $slots, true);
-            if ($slotIndex !== false) {
-                if ($soonest) {
-                    $flow['data']['auto_soonest'] = true;
-                }
-
-                return $this->handleBookTime($conversation, $flow, ((int) $slotIndex) + 1);
-            }
-        }
-
-        $flow = $this->enter($conversation->botIdentity(), $flow, 'book_time', $flow['data']);
-
-        return $this->bookingTimeText($flow['data']);
+        return $this->handleBookTime($conversation, $flow, array_search($slot, $slots, true) + 1);
     }
 
     private function matchedService(string $text): ?Service
@@ -708,12 +706,13 @@ class WhatsappBotService
     /** Horario de hoy y de la semana, desde Configuración del negocio. */
     private function hoursText(): string
     {
-        $settings = SiteSetting::currentData();
+        $settings = SiteSetting::freshData();
         $lines = collect(SiteSetting::groupedHours($settings))
             ->map(fn (array $row) => '• *'.$row['label'].'*: '.$row['value'])
             ->implode("\n");
 
-        return '🕒 *Horarios de atención*'."\n\n"
+        return '🕒 *Horarios de atención*'."\n"
+            .'Para ver espacios libres según el servicio y el barbero, escribe *agendar cita*.'."\n\n"
             .'Hoy: *'.SiteSetting::todayHours($settings).'*'."\n\n"
             .($lines !== '' ? $lines."\n\n" : '')
             .'9️⃣8️⃣ 🏠 Volver al menú principal.';
@@ -877,7 +876,24 @@ class WhatsappBotService
     /** Ningún menú de fechas/horas vuelve a mostrar una lista calculada con un horario anterior. */
     private function refreshAvailability(array $flow): array
     {
-        if ($flow['step'] === 'book_date') {
+        if ($flow['step'] === 'book_confirm') {
+            $data = $flow['data'];
+            $turn = $this->bookingMode($data) === 'turno';
+            $barber = User::barbers()->where('active', true)
+                ->where('attention_mode', $turn ? 'llegada' : 'citas')->find($data['barber_id'] ?? 0);
+            $service = Service::active()->find($data['service_id'] ?? 0);
+            if (! $barber || ! $service || ! $barber->offersService($service->id)) {
+                return ['step' => 'menu', 'data' => [], 'history' => []];
+            }
+
+            if ($turn) {
+                if (($data['date'] ?? '') !== today()->toDateString() || ! app(BusinessHours::class)->turnFit($barber, $service)['ok']) {
+                    return ['step' => 'menu', 'data' => [], 'history' => []];
+                }
+            } elseif (! in_array($data['time'] ?? '', Appointment::availableTimes($barber, $data['date'] ?? '', service: $service), true)) {
+                $flow['step'] = 'slot_taken';
+            }
+        } elseif ($flow['step'] === 'book_date') {
             $barber = User::find($flow['data']['barber_id'] ?? 0);
             $serviceId = isset($flow['data']['service_id']) ? (int) $flow['data']['service_id'] : null;
             $flow['data']['dates'] = $this->bookingDates($barber, serviceId: $serviceId);
@@ -1245,13 +1261,10 @@ class WhatsappBotService
         $barbers = $this->barbersForMode($service->id, $mode);
 
         if ($barbers->isEmpty()) {
-            $other = $mode === 'turno' ? 'agendar una *cita con hora* (opción 1️⃣)' : 'tomar un *turno* por orden de llegada (opción 2️⃣)';
+            $lead = 'Para *'.$service->name.'* no tenemos barberos que atiendan '
+                .($mode === 'turno' ? 'por turno' : 'con cita').'. Elige otro servicio o vuelve al menú.';
 
-            return ($lead !== null ? $lead."\n\n" : '')
-                .'⚠️ Para *'.$service->name.'* no tenemos barberos que atiendan '
-                .($mode === 'turno' ? '*por turno*' : '*con cita*').' en este momento.'."\n\n"
-                .'Puedes '.$other.'.'."\n\n"
-                .$this->menuText();
+            return $this->bookingServiceText($lead, $mode);
         }
 
         $clientName = $flow['data']['client_name'] ?? null;
@@ -1416,6 +1429,10 @@ class WhatsappBotService
         if (! $barber) {
             return $this->invalidOption($conversation, $flow);
         }
+        if (! $barber->active || $barber->attention_mode !== ($mode === 'turno' ? 'llegada' : 'citas')
+            || ! $serviceId || ! Service::active()->whereKey($serviceId)->exists() || ! $barber->offersService($serviceId)) {
+            return 'Ese profesional ya no atiende esa solicitud. Elige de nuevo.'."\n\n".$this->startBooking($conversation, $mode);
+        }
 
         $manualPhone = $this->normalizedPhone($flow['data']['booking_phone'] ?? null);
         $data = [
@@ -1448,7 +1465,7 @@ class WhatsappBotService
 
         if ($dates === []) {
             return '⚠️ No encontré fechas con disponibilidad para *'.$barber->name.'* en los próximos días.'."\n\n"
-                .$this->menuText();
+                .$this->mainMenu($conversation);
         }
 
         // Si pidió "lo más rápido" con este barbero, se toma su primera fecha y hora libre.
@@ -1696,9 +1713,7 @@ class WhatsappBotService
         $flow['data']['dates'] = $dates;
 
         if ($dates === []) {
-            $this->saveFlow($conversation->botIdentity(), $flow);
-
-            return '⚠️ La disponibilidad cambió y ya no encontré fechas libres para este servicio.'."\n\n".$this->menuText();
+            return '⚠️ La disponibilidad cambió y ya no encontré fechas libres para este servicio.'."\n\n".$this->mainMenu($conversation);
         }
 
         if (! in_array($selectedDate, $dates, true)) {
@@ -1708,6 +1723,12 @@ class WhatsappBotService
             return '⚠️ La disponibilidad cambió. Estas son las fechas actualizadas:'."\n\n".$this->bookingDateText($flow['data']);
         }
 
+        return $this->showBookingDay($conversation, $flow, $barber, $selectedDate);
+    }
+
+    private function showBookingDay(WhatsAppConversation $conversation, array $flow, User $barber, string $selectedDate, string $text = ''): string
+    {
+        $serviceId = $flow['data']['service_id'] ?? null;
         $slots = Appointment::availableTimes($barber, $selectedDate, service: $serviceId);
         if ($slots === []) {
             unset($flow['data']['date'], $flow['data']['slots'], $flow['data']['time']);
@@ -1720,7 +1741,7 @@ class WhatsappBotService
         $flow['data']['slots'] = $slots;
         $flow = $this->enter($conversation->botIdentity(), $flow, 'book_time', $flow['data']);
 
-        return $this->bookingTimeText($flow['data']);
+        return $text === '' ? $this->bookingTimeText($flow['data']) : $this->chooseTimeByText($conversation, $flow, $text);
     }
 
     private function bookingTimeText(array $data): string
@@ -1890,7 +1911,7 @@ class WhatsappBotService
                 'appointment_time' => $time,
                 'status' => 'confirmada',
                 'notes' => 'Reservada por WhatsApp (bot)',
-            ]);
+            ], requireListedSlot: true);
         } catch (ValidationException $exception) {
             if (array_diff(array_keys($exception->errors()), ['appointment_time']) !== []) {
                 return 'El servicio o el barbero elegido ya no está disponible. Vamos a actualizar tu solicitud.'."\n\n"
@@ -3383,7 +3404,7 @@ class WhatsappBotService
         $step = (string) ($flow['step'] ?? '');
         $inBooking = $flow !== null && ! in_array($step, ['menu', 'done', 'book_done', 'cancel_done', 'style_reply'], true);
 
-        $reply = $message->hasStoredImage()
+        $reply = ! $inBooking && $message->hasStoredImage()
             ? app(Concierge::class)->replyToImage($conversation, $message, $inBooking)
             : null;
 
@@ -3408,6 +3429,12 @@ class WhatsappBotService
     /** Respuesta conversacional para mensajes que no siguen el menú; null si no hay IA configurada. */
     private function naturalReply(WhatsAppConversation $conversation, string $text, ?int $beforeId = null): ?string
     {
+        $t = BotLanguage::normalize($text);
+        if (BotLanguage::hasRequestedTime($text) || BotLanguage::calendarDay($text) !== null
+            || $this->containsExact($t, ['hoy', 'manana', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo', 'ok', 'si', 'confirmado'])) {
+            return null;
+        }
+
         return app(Concierge::class)->reply($conversation, $text, $beforeId);
     }
 
@@ -3631,12 +3658,17 @@ class WhatsappBotService
             return [];
         }
 
-        $dates = [];
+        $service = $serviceId ? Service::active()->find($serviceId) : null;
+        $barber->loadMissing('offeredServices');
+        if ($serviceId && (! $service || ! $barber->offersService($service->id))) {
+            return [];
+        }
 
+        $dates = [];
         for ($offset = 0; $offset < 14; $offset++) {
             $date = now()->addDays($offset)->toDateString();
 
-            if (Appointment::availableTimes($barber, $date, $ignoreAppointmentId, $serviceId) !== []) {
+            if (Appointment::availableTimes($barber, $date, $ignoreAppointmentId, $service) !== []) {
                 $dates[] = $date;
             }
         }

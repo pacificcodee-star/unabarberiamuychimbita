@@ -319,6 +319,23 @@ final class BotLanguage
         return $tie ? null : $bestKey;
     }
 
+    private const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+
+    /** Identifica el día solicitado aunque no aparezca en la lista de días libres. */
+    public static function calendarDay(string $text): ?string
+    {
+        $text = self::normalize($text);
+        if (! preg_match('/\b(primero|\d{1,2}) (?:de )?('.implode('|', self::MONTHS).')(?: (?:de )?(\d{4}))?\b/', $text, $m)) {
+            return null;
+        }
+
+        $month = array_search($m[2], self::MONTHS, true) + 1;
+        $day = $m[1] === 'primero' ? 1 : (int) $m[1];
+        $year = (int) ($m[3] ?? (today()->year + (int) ($month < today()->month)));
+
+        return checkdate($month, $day, $year) ? sprintf('%04d-%02d-%02d', $year, $month, $day) : '';
+    }
+
     /**
      * Preferencia de fecha escrita con palabras: "hoy", "mañana", "el lunes", "lo antes posible"…
      *
@@ -330,6 +347,11 @@ final class BotLanguage
         $text = self::normalize($text);
         $dates = array_values($dates);
         $available = array_fill_keys($dates, true);
+        $calendarDay = self::calendarDay($text);
+        if ($calendarDay !== null) {
+            return ['date' => isset($available[$calendarDay]) ? $calendarDay : null, 'soonest' => false, 'any' => true];
+        }
+
         $soonest = self::has($text, [
             'lo antes posible', 'cuanto antes', 'lo mas rapido', 'lo mas pronto', 'mas rapido',
             'mas pronto', 'reciente', 'pronto', 'rapido', 'rapida', 'el primero', 'la primera',
@@ -412,34 +434,21 @@ final class BotLanguage
         $minutes = self::requestedMinutes($text);
 
         if ($minutes !== []) {
-            $slotMinutes = [];
-
-            foreach ($slots as $slot) {
-                if (preg_match('/\A(\d{2}):(\d{2})/', $slot, $match) === 1) {
-                    $slotMinutes[$slot] = ((int) $match[1] * 60) + (int) $match[2];
-                }
-            }
-
-            $best = null;
-            $bestDiff = PHP_INT_MAX;
-
+            // Una hora concreta nunca autoriza a escoger otra, aunque esté cerca.
             foreach ($minutes as $wanted) {
-                foreach ($slotMinutes as $slot => $value) {
-                    $diff = abs($value - $wanted);
-
-                    if ($diff < $bestDiff) {
-                        $bestDiff = $diff;
-                        $best = $slot;
-                    }
+                $slot = sprintf('%02d:%02d', intdiv($wanted, 60), $wanted % 60);
+                if (in_array($slot, $slots, true)) {
+                    return $slot;
                 }
             }
 
-            if ($best !== null && $bestDiff <= 120) {
-                return $best;
-            }
+            return null;
         }
 
         $normalized = self::normalize($text);
+        if (self::calendarDay($text) !== null) {
+            return null;
+        }
 
         if (self::hasOrdered($normalized, ['lo mas tarde', 'mas tarde', 'el ultimo', 'la ultima', 'ultimo', 'ultima', 'al final'])) {
             return $slots[count($slots) - 1];
@@ -490,11 +499,19 @@ final class BotLanguage
         return null;
     }
 
+    public static function hasRequestedTime(string $text): bool
+    {
+        return self::requestedMinutes($text) !== [];
+    }
+
     /** @return list<int> minutos desde medianoche que el cliente pidió en el texto */
     private static function requestedMinutes(string $text): array
     {
         $clean = Str::ascii(mb_strtolower($text, 'UTF-8'));
         $clean = str_replace(['a.m.', 'p.m.', 'a. m.', 'p. m.', 'a.m', 'p.m'], ['am', 'pm', 'am', 'pm', 'am', 'pm'], $clean);
+        // El 1 de enero no significa la 1 p. m. También acepta «4pm» sin espacio.
+        $clean = preg_replace('/\b(primero|\d{1,2}) (?:de )?('.implode('|', self::MONTHS).')\b/', ' ', $clean);
+        $clean = preg_replace('/(\d)(am|pm)\b/', '$1 $2', $clean);
         $clean = preg_replace('/[^a-z0-9:]+/', ' ', $clean) ?? '';
         $tokens = preg_split('/\s+/', trim($clean)) ?: [];
         $minutes = [];
