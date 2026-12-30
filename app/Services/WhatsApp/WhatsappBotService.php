@@ -551,16 +551,23 @@ class WhatsappBotService
         $t = BotLanguage::normalize($text);
 
         if ($step === 'book_service') {
-            $services = Service::query()->active()->orderBy('name')->get()->values();
+            $mode = $this->bookingMode($data);
             // «11 con Jaider» es la opción 11 del menú, no una hora ni el nombre de un servicio.
             if (preg_match('/^(\S+)\s+(?:con|cn|kon)\s+(.+)$/iu', trim($text), $parts)
                 && ($option = KeycapNumber::parse($parts[1])) !== null) {
-                $flow['data']['preferred_barber_id'] = $this->matchedBarberId($parts[2]);
+                if ($barberId = $this->matchedBarberId($parts[2])) {
+                    $flow['data']['preferred_barber_id'] = $barberId;
+                }
 
                 return $this->handleBookService($conversation, $flow, $option);
             }
 
-            $key = BotLanguage::bestMatch($text, $services->pluck('name')->all());
+            if ($barberId = $this->matchedBarberId($text)) {
+                $flow['data']['preferred_barber_id'] = $barberId;
+            }
+
+            $services = $this->servicesForBooking($mode, $flow['data']['preferred_barber_id'] ?? null);
+            $key = $services->isEmpty() ? null : BotLanguage::bestMatch($text, $services->pluck('name')->all());
 
             if ($key === null) {
                 return null;
@@ -568,10 +575,6 @@ class WhatsappBotService
 
             if (BotLanguage::wantsSoonest($t)) {
                 $flow['data']['prefer_soonest'] = true;
-            }
-
-            if ($barberId = $this->matchedBarberId($text)) {
-                $flow['data']['preferred_barber_id'] = $barberId;
             }
 
             return $this->handleBookService($conversation, $flow, ((int) $key) + 1);
@@ -937,7 +940,7 @@ class WhatsappBotService
             'menu' => $this->menuText(),
             'book_name' => $this->bookingNameText($this->bookingMode($data)),
             'book_phone' => $this->bookingPhoneText(),
-            'book_service' => $this->bookingServiceText(null, $this->bookingMode($data)),
+            'book_service' => $this->bookingServiceText(null, $this->bookingMode($data), isset($data['preferred_barber_id']) ? (int) $data['preferred_barber_id'] : null),
             'book_barber' => $this->bookingBarberText($data),
             'book_date' => $this->bookingDateText($data),
             'book_time' => $this->bookingTimeText($data),
@@ -947,7 +950,7 @@ class WhatsappBotService
             'barbers' => $this->barbersText(),
             'consult' => $this->consultText(),
             'modify' => $this->modifyText($data),
-            'mod_service' => $this->modServiceText(),
+            'mod_service' => $this->modServiceText($data),
             'mod_barber' => $this->modBarberText($data),
             'mod_date' => $this->modDateText($data),
             'mod_time' => $this->modTimeText($data),
@@ -1024,9 +1027,9 @@ class WhatsappBotService
             }
         }
 
-        $services = Service::query()->active()->orderBy('name')->get();
+        $prefData = $this->preferenceData($prefs);
 
-        if ($services->isEmpty()) {
+        if (Service::query()->active()->doesntExist()) {
             return '⚠️ Estamos actualizando nuestro catálogo de servicios. Escríbenos en un rato y con gusto te agendamos.'."\n\n"
                 .$this->menuText();
         }
@@ -1035,7 +1038,6 @@ class WhatsappBotService
         $name = trim((string) ($current['data']['client_name'] ?? ''));
         $manualPhone = $this->normalizedPhone($current['data']['booking_phone'] ?? null);
         $contactData = $manualPhone !== '' ? ['booking_phone' => $manualPhone] : [];
-        $prefData = $this->preferenceData($prefs);
 
         if ($name === '') {
             $flow = ['step' => 'book_name', 'data' => ['mode' => $mode] + $prefData + $contactData, 'history' => [['step' => 'menu', 'data' => []]]];
@@ -1102,9 +1104,10 @@ class WhatsappBotService
     private function continueBookingService(WhatsAppConversation $conversation, array $flow, ?string $lead, string $mode): string
     {
         $serviceId = (int) ($flow['data']['preferred_service_id'] ?? 0);
+        $preferredBarberId = isset($flow['data']['preferred_barber_id']) ? (int) $flow['data']['preferred_barber_id'] : null;
+        $services = $this->servicesForBooking($mode, $preferredBarberId);
 
         if ($serviceId > 0) {
-            $services = Service::query()->active()->orderBy('name')->get()->values();
             $index = $services->search(fn (Service $service) => (int) $service->id === $serviceId);
 
             if ($index !== false) {
@@ -1112,7 +1115,7 @@ class WhatsappBotService
             }
         }
 
-        return $this->bookingServiceText($lead, $mode);
+        return $this->bookingServiceText($lead, $mode, $preferredBarberId);
     }
 
     private function phoneRequiredText(string $action): string
@@ -1223,12 +1226,12 @@ class WhatsappBotService
         return ($data['mode'] ?? 'cita') === 'turno' ? 'turno' : 'cita';
     }
 
-    private function bookingServiceText(?string $lead = null, string $mode = 'cita'): string
+    private function bookingServiceText(?string $lead = null, string $mode = 'cita', ?int $preferredBarberId = null): string
     {
-        $services = Service::query()->active()->orderBy('name')->get()->values();
+        $services = $this->servicesForBooking($mode, $preferredBarberId);
 
         if ($services->isEmpty()) {
-            return '⚠️ Estamos actualizando nuestro catálogo de servicios. Escríbenos en un rato y con gusto te agendamos.';
+            return '⚠️ No hay servicios disponibles para '.($mode === 'turno' ? 'turnos' : 'citas').' en este momento. Escríbenos en un rato y con gusto te ayudamos.';
         }
 
         $lines = $services->map(fn (Service $service, int $index) => KeycapNumber::format($index + 1).' *'.$service->name.'* — '.$this->money($service->price))->implode("\n");
@@ -1245,7 +1248,9 @@ class WhatsappBotService
 
     private function handleBookService(WhatsAppConversation $conversation, array $flow, int $n, ?string $lead = null): string
     {
-        $services = Service::query()->active()->orderBy('name')->get()->values();
+        $mode = $this->bookingMode($flow['data'] ?? []);
+        $preferredBarberId = isset($flow['data']['preferred_barber_id']) ? (int) $flow['data']['preferred_barber_id'] : null;
+        $services = $this->servicesForBooking($mode, $preferredBarberId);
 
         if ($services->isEmpty()) {
             return $this->mainMenu($conversation);
@@ -1257,14 +1262,13 @@ class WhatsappBotService
             return $this->invalidOption($conversation, $flow);
         }
 
-        $mode = $this->bookingMode($flow['data'] ?? []);
         $barbers = $this->barbersForMode($service->id, $mode);
 
         if ($barbers->isEmpty()) {
             $lead = 'Para *'.$service->name.'* no tenemos barberos que atiendan '
                 .($mode === 'turno' ? 'por turno' : 'con cita').'. Elige otro servicio o vuelve al menú.';
 
-            return $this->bookingServiceText($lead, $mode);
+            return $this->bookingServiceText($lead, $mode, $preferredBarberId);
         }
 
         $clientName = $flow['data']['client_name'] ?? null;
@@ -2414,7 +2418,7 @@ class WhatsappBotService
         if ($n === 1) {
             $this->saveFlow($conversation->botIdentity(), $this->enter($conversation->botIdentity(), $flow, 'mod_service', $flow['data']));
 
-            return $this->modServiceText();
+            return $this->modServiceText($flow['data']);
         }
 
         if ($n === 2) {
@@ -2460,12 +2464,14 @@ class WhatsappBotService
         return $this->invalidOption($conversation, $flow);
     }
 
-    private function modServiceText(): string
+    private function modServiceText(array $data = []): string
     {
-        $services = Service::query()->active()->orderBy('name')->get()->values();
+        $appointment = Appointment::with(['barber', 'service'])->find($data['appointment_id'] ?? 0);
+        $services = $this->servicesForBarber($appointment?->barber);
 
         if ($services->isEmpty()) {
-            return '⚠️ Estamos actualizando nuestro catálogo de servicios. Escríbenos en un rato y con gusto te ayudamos.';
+            return '⚠️ No hay servicios disponibles para este barbero en este momento.'."\n\n"
+                .'9️⃣8️⃣ 🏠 Volver al menú principal.';
         }
 
         $lines = $services->map(fn (Service $service, int $index) => KeycapNumber::format($index + 1).' *'.$service->name.'* — '.$this->money($service->price))->implode("\n");
@@ -2477,16 +2483,16 @@ class WhatsappBotService
 
     private function handleModService(WhatsAppConversation $conversation, array $flow, int $n): string
     {
-        $services = Service::query()->active()->orderBy('name')->get()->values();
-        $service = $services->get($n - 1);
         $appointment = Appointment::with(['barber', 'service'])->find($flow['data']['appointment_id'] ?? 0);
+        $services = $this->servicesForBarber($appointment?->barber);
+        $service = $services->get($n - 1);
 
         if (! $service || ! $appointment) {
             return $this->invalidOption($conversation, $flow);
         }
 
         if ($appointment->barber && ! $appointment->barber->offersService($service->id)) {
-            return '⚠️ El barbero *'.$appointment->barber->name.'* no ofrece *'.$service->name.'*.'."\n\n".$this->modServiceText();
+            return '⚠️ El barbero *'.$appointment->barber->name.'* no ofrece *'.$service->name.'*.'."\n\n".$this->modServiceText($flow['data']);
         }
 
         try {
@@ -2513,7 +2519,7 @@ class WhatsappBotService
                 ], $current);
             });
         } catch (ValidationException $exception) {
-            return '⚠️ '.collect($exception->errors())->flatten()->first()."\n\n".$this->modServiceText();
+            return '⚠️ '.collect($exception->errors())->flatten()->first()."\n\n".$this->modServiceText($flow['data']);
         }
 
         if (! $appointment) {
@@ -3634,6 +3640,52 @@ class WhatsappBotService
         return $this->barbersForService($serviceId)
             ->filter(fn (User $barber) => $barber->attention_mode === $attention)
             ->values();
+    }
+
+    /**
+     * Servicios activos que puede atender la reserva: solo los ofrecidos por barberos del modo
+     * (cita o turno) y, si el cliente ya eligió barbero, solo los de ese barbero.
+     */
+    private function servicesForBooking(string $mode, int|string|null $preferredBarberId = null): Collection
+    {
+        $attention = $mode === 'turno' ? 'llegada' : 'citas';
+        $barbers = User::barbers()
+            ->where('active', true)
+            ->where('attention_mode', $attention)
+            ->with('offeredServices')
+            ->get();
+
+        $preferredId = (int) ($preferredBarberId ?? 0);
+        if ($preferredId > 0) {
+            $preferred = $barbers->firstWhere('id', $preferredId);
+            if ($preferred) {
+                $barbers = collect([$preferred]);
+            }
+        }
+
+        if ($barbers->isEmpty()) {
+            return collect();
+        }
+
+        return Service::query()->active()->orderBy('name')->get()->values()
+            ->filter(function (Service $service) use ($barbers) {
+                return $barbers->contains(fn (User $barber) => $barber->offersService((int) $service->id));
+            })
+            ->values();
+    }
+
+    /** Servicios activos que ofrece un barbero concreto (si no tiene configuración, todo el catálogo). */
+    private function servicesForBarber(?User $barber): Collection
+    {
+        $services = Service::query()->active()->orderBy('name')->get()->values();
+
+        if (! $barber) {
+            return $services;
+        }
+
+        $barber->loadMissing('offeredServices');
+
+        return $services->filter(fn (Service $service) => $barber->offersService((int) $service->id))->values();
     }
 
     private function barbersByIds(array $ids): Collection

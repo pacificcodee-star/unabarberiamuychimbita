@@ -341,8 +341,11 @@ class WhatsappNaturalLanguageTest extends TestCase
         $this->andres->offeredServices()->sync([$this->combo->id]);
         $this->beto->update(['active' => false]);
         $this->escribir('agendar cita');
-        $this->escribir('Ana Gomez');
-        $this->assertStringContainsString('no tenemos barberos', $this->escribir('2 con Jaider'));
+        $menu = $this->escribir('Ana Gomez');
+        $this->assertStringContainsString('1️⃣ *Corte + Barba*', $menu);
+        $this->assertStringNotContainsString('1️⃣ *Corte*', $menu);
+        $this->assertStringNotContainsString('3️⃣ *Barba*', $menu);
+        $this->assertStringContainsString('No hemos podido identificar', $this->escribir('2 con Jaider'));
         foreach (['Para mañana', 'A las 4', 'Ok', 'Sí', 'me quedo con esa'] as $text) {
             $reply = $this->escribir($text);
             $this->assertStringNotContainsString('confirmada', $reply);

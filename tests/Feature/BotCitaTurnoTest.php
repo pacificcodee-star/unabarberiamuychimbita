@@ -75,6 +75,67 @@ class BotCitaTurnoTest extends TestCase
         $this->assertStringContainsString('2️⃣ 🎟️ Tomar un turno', $menu);
     }
 
+    public function test_el_menu_de_cita_solo_muestra_servicios_de_barberos_de_cita(): void
+    {
+        $corte = Service::firstOrFail();
+        $barba = Service::create(['name' => 'Barba', 'price' => 12000, 'duration_minutes' => 20, 'active' => true]);
+        $this->deCita->offeredServices()->sync([$corte->id]);
+        $this->deTurno->offeredServices()->sync([$barba->id]);
+
+        $this->escribir('hola');
+        $this->escribir('1');
+        $menu = $this->escribir('Ana Gomez');
+
+        $this->assertStringContainsString('1️⃣ *Corte*', $menu);
+        $this->assertStringNotContainsString('*Barba*', $menu);
+        $this->assertStringNotContainsString('2️⃣', $menu);
+    }
+
+    public function test_el_menu_de_turno_solo_muestra_servicios_de_barberos_de_turno(): void
+    {
+        $corte = Service::firstOrFail();
+        $barba = Service::create(['name' => 'Barba', 'price' => 12000, 'duration_minutes' => 20, 'active' => true]);
+        $this->deCita->offeredServices()->sync([$corte->id]);
+        $this->deTurno->offeredServices()->sync([$barba->id]);
+
+        $this->escribir(WhatsappBotService::TURN_REQUEST);
+        $menu = $this->escribir('Ana Gomez');
+
+        $this->assertStringContainsString('1️⃣ *Barba*', $menu);
+        $this->assertStringNotContainsString('*Corte*', $menu);
+        $this->assertStringNotContainsString('2️⃣', $menu);
+    }
+
+    public function test_si_el_cliente_nombra_un_barbero_solo_ve_los_servicios_que_el_ofrece(): void
+    {
+        SiteSetting::create(['data' => ['hours_wed' => '09:00 - 20:00']]);
+        $corte = Service::firstOrFail();
+        $barba = Service::create(['name' => 'Barba', 'price' => 12000, 'duration_minutes' => 20, 'active' => true]);
+        $combo = Service::create(['name' => 'Combo', 'price' => 30000, 'duration_minutes' => 45, 'active' => true]);
+        $otro = User::factory()->create(['name' => 'Beto Cita', 'role' => 'barbero', 'attention_mode' => 'citas', 'active' => true]);
+        $this->deCita->offeredServices()->sync([$corte->id, $barba->id]);
+        $otro->offeredServices()->sync([$combo->id]);
+
+        $this->escribir('agendar cita con Andres');
+        $menu = $this->escribir('Ana Gomez');
+
+        $this->assertStringContainsString('1️⃣ *Barba*', $menu);
+        $this->assertStringContainsString('2️⃣ *Corte*', $menu);
+        $this->assertStringNotContainsString('*Combo*', $menu);
+        $this->assertStringNotContainsString('3️⃣', $menu);
+
+        $this->assertStringContainsString('No hemos podido identificar', $this->escribir('3'));
+
+        Cache::forget('wa.bot.flow.573001234567');
+        $this->escribir('agendar cita con Andres');
+        $this->escribir('Ana Gomez');
+        $this->assertStringContainsString('Selecciona la fecha', $this->escribir('1'));
+        $flow = Cache::get('wa.bot.flow.573001234567');
+        $this->assertSame($barba->id, $flow['data']['service_id']);
+        $this->assertSame($this->deCita->id, $flow['data']['barber_id']);
+        $this->assertDatabaseCount('appointments', 0);
+    }
+
     public function test_confirmar_en_whatsapp_actualiza_la_pwa_pero_el_historial_espera_la_llegada_real(): void
     {
         $booking = $this->post(route('public.booking.appointment'), [
@@ -699,6 +760,33 @@ class BotCitaTurnoTest extends TestCase
         $this->assertStringContainsString('ahora es *Corte largo*', $reply);
         $this->assertSame($long->id, $appointment->fresh()->service_id);
         $this->assertEquals(30000, $appointment->fresh()->service_price);
+    }
+
+    public function test_cambiar_servicio_solo_muestra_los_que_ofrece_el_barbero_de_la_cita(): void
+    {
+        SiteSetting::create(['data' => ['hours_wed' => '09:00 - 20:00']]);
+        $corte = Service::firstOrFail();
+        $barba = Service::create(['name' => 'Barba', 'price' => 12000, 'duration_minutes' => 20, 'active' => true]);
+        Service::create(['name' => 'Combo', 'price' => 30000, 'duration_minutes' => 45, 'active' => true]);
+        $this->deCita->offeredServices()->sync([$corte->id, $barba->id]);
+        $appointment = Appointment::reserveSlot([
+            'barber_id' => $this->deCita->id, 'service_id' => $corte->id,
+            'service_price' => $corte->price, 'client_name' => 'Ana Gomez', 'client_phone' => '3001234567',
+            'appointment_date' => now()->toDateString(), 'appointment_time' => '10:00', 'status' => 'confirmada',
+        ]);
+        $this->escribir('hola');
+        Cache::put('wa.bot.flow.573001234567', [
+            'step' => 'modify', 'data' => ['appointment_id' => $appointment->id], 'history' => [],
+        ], now()->addMinutes(30));
+
+        $menu = $this->escribir('1');
+
+        $this->assertStringContainsString('1️⃣ *Barba*', $menu);
+        $this->assertStringContainsString('2️⃣ *Corte*', $menu);
+        $this->assertStringNotContainsString('*Combo*', $menu);
+        $this->assertStringNotContainsString('3️⃣', $menu);
+        $this->assertStringContainsString('No hemos podido identificar', $this->escribir('3'));
+        $this->assertSame($corte->id, $appointment->fresh()->service_id);
     }
 
     public function test_cambiar_barbero_desde_el_bot_valida_sus_conflictos(): void
