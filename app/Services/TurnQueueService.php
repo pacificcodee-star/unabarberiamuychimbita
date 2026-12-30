@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Models\ClientNotification;
 use App\Models\StaffNotification;
 use App\Models\Turn;
 use App\Models\User;
@@ -153,8 +154,11 @@ class TurnQueueService
                 $active = $next;
             }
 
-            if ($active && $waiting->isNotEmpty()) {
-                $events[] = ['next', $waiting->first(), false];
+            if ($active && $active->status === 'atendiendo' && $waiting->isNotEmpty()) {
+                $next = $waiting->first();
+                if (! $this->hasTurnNextNotice($next)) {
+                    $events[] = ['next', $next, false];
+                }
             }
 
             return $events;
@@ -207,9 +211,6 @@ class TurnQueueService
                 'finished_at' => null,
             ]);
             $events[] = ['called', $next, $events !== []];
-            if ($after = $turns->first(fn (Turn $t) => $t->status === 'esperando' && $t->id !== $next->id)) {
-                $events[] = ['next', $after, false];
-            }
 
             return ['ok' => true, 'message' => "Llamando al turno #{$next->turn_number} de {$next->client_name}. Ya se le avisó.", 'events' => $events];
         });
@@ -322,6 +323,21 @@ class TurnQueueService
         }
 
         return $sent;
+    }
+
+    private function hasTurnNextNotice(Turn $turn): bool
+    {
+        return ClientNotification::query()
+            ->where('notifiable_type', $turn->getMorphClass())
+            ->where('notifiable_id', $turn->getKey())
+            ->where('type', 'turn_next')
+            ->whereIn('status', [
+                ClientNotification::PENDING,
+                ClientNotification::SENDING,
+                ClientNotification::SENT,
+                ClientNotification::FAILED,
+            ])
+            ->exists();
     }
 
     private function openTurns(int $barberId)

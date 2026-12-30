@@ -456,7 +456,6 @@ class ArrivalNotificationsTest extends TestCase
 
         // El servicio de 60 min termina realmente a los 15 min.
         $this->travelTo(Carbon::parse('2026-11-18 10:15:00'));
-        $before = count(Http::recorded());
         $this->actingAs($this->admin)->patch(route('turns.status', $first), [
             'status' => 'atendido',
             'payment_method' => 'efectivo',
@@ -466,8 +465,12 @@ class ArrivalNotificationsTest extends TestCase
         $this->assertSame('10:15', $first->fresh()->finished_at->format('H:i'));
         $this->assertSame('llamado', $second->fresh()->status);
 
-        // 10:15 + 10 de margen + 30 del segundo + 10 de margen = 11:05.
-        $next = Http::recorded()->slice($before)
+        $beforeConfirm = count(Http::recorded());
+        $this->travelTo(Carbon::parse('2026-11-18 10:25:00'));
+        $this->actingAs($this->admin)->patchJson(route('turns.attendance', $second), ['decision' => 'presente'])->assertOk();
+
+        // 10:25 + 30 del segundo + 10 de margen = 11:05.
+        $next = Http::recorded()->slice($beforeConfirm)
             ->map(fn ($pair) => (string) ($pair[0]['text'] ?? ''))
             ->first(fn (string $text) => str_contains($text, 'Eres el siguiente en ser atendido'));
         $this->assertNotNull($next);

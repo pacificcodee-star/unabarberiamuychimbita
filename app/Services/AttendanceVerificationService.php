@@ -122,17 +122,18 @@ class AttendanceVerificationService
 
         $record->refresh();
 
-        if ($decision === 'ausente' && $applied) {
-            if ($record instanceof Turn) {
+        if ($applied && $record instanceof Turn) {
+            if ($decision === 'ausente') {
                 $this->notifier->turnCancelled($record);
-                $this->queue->advance((int) $record->barber_id);
-            } else {
-                $this->notifier->appointmentChanged($record, [
-                    'status' => $previousStatus,
-                    'starts_at' => $this->dueAt($record),
-                ]);
-                $this->notifier->flush();
             }
+
+            $this->queue->advance((int) $record->barber_id);
+        } elseif ($decision === 'ausente' && $applied) {
+            $this->notifier->appointmentChanged($record, [
+                'status' => $previousStatus,
+                'starts_at' => $this->dueAt($record),
+            ]);
+            $this->notifier->flush();
         }
 
         return $result;

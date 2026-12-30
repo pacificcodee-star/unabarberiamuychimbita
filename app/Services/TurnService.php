@@ -92,6 +92,8 @@ class TurnService
 
         if ($turnDate->isToday()) {
             $this->queue->advance($barber->id);
+            $this->queue->remindUpcoming(null, $barber->id);
+            app(ClientNotifier::class)->flush();
         } else {
             app(ClientNotifier::class)->flush();
         }
