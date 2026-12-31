@@ -175,7 +175,12 @@ class TurnQueueService
             $turns = $this->openTurns($barber->id);
 
             if ($called = $turns->firstWhere('status', 'llamado')) {
-                return ['ok' => false, 'message' => "El turno #{$called->turn_number} está llamado. El administrador debe verificar si el cliente llegó o no llegó.", 'events' => []];
+                return [
+                    'ok' => false,
+                    'message' => "El turno #{$called->turn_number} ya está llamado.",
+                    'events' => [],
+                    'retry_turn_id' => $called->id,
+                ];
             }
 
             $events = [];
@@ -218,6 +223,15 @@ class TurnQueueService
 
             return ['ok' => true, 'message' => "Llamando al turno #{$next->turn_number} de {$next->client_name}. Ya se le avisó.", 'events' => $events];
         });
+
+        if (! empty($result['retry_turn_id'])) {
+            $called = Turn::with(['barber', 'service'])->find($result['retry_turn_id']);
+            if (! $called) {
+                return ['ok' => false, 'message' => 'El turno llamado ya no existe. Actualiza la página.'];
+            }
+
+            return $this->notifier->retryTurnCalled($called);
+        }
 
         $this->dispatch($barber->id, $result['events']);
 
