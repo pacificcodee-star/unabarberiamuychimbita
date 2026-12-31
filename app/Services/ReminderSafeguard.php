@@ -202,19 +202,18 @@ class ReminderSafeguard
 
     private function unreachable(Appointment|Turn $subject, string $kind, string $path): int
     {
-        if (($subject->push_subscriptions_count ?? 0) > 0) {
-            return 0;
-        }
-
         $reason = $this->notifier->whatsAppBlockReason($subject);
         if ($reason === null) {
             return 0;
         }
 
+        $pushAvailable = ($subject->push_subscriptions_count ?? 0) > 0;
         $label = $subject instanceof Appointment ? 'Cita' : 'Turno';
-        $body = $this->subjectSummary($subject).'. '.$reason
-            .' Tampoco tiene notificaciones push activas, así que no recibirá avisos automáticos. '
-            .'Contacta al cliente o corrige el contacto/consentimiento.';
+        $body = $this->subjectSummary($subject).'. WhatsApp no puede enviar el aviso: '.$reason
+            .($pushAvailable
+                ? ' El cliente tiene notificaciones push activas, pero no recibirá este aviso por WhatsApp.'
+                : ' Tampoco tiene notificaciones push activas, así que no recibirá avisos automáticos.')
+            .' Contacta al cliente o corrige el contacto/consentimiento.';
 
         return $this->alertOnce(
             $kind.'-'.$subject->id.'-sin-canal',
