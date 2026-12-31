@@ -115,7 +115,7 @@ class TurnNotificationReliabilityTest extends TestCase
 
         // El panel debe mostrar la misma hora que recibió el cliente, y separar la hora de registro.
         $panel = $this->actingAs($this->admin)->get(route('turns.index'))->assertOk();
-        $panel->assertSee('09:10 AM')->assertSee('Hora límite de llegada')->assertSee('09:00 AM');
+        $panel->assertSee('09:10 AM')->assertSee('Hora aproximada')->assertSee('09:00 AM');
     }
 
     public function test_dar_turno_con_telefono_y_barbero_libre_envia_confirmacion_y_llamado_espaciados(): void
