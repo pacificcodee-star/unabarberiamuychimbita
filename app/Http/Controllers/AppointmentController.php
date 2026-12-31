@@ -7,6 +7,7 @@ use App\Models\Service;
 use App\Models\User;
 use App\Services\AttendanceVerificationService;
 use App\Services\BusinessHours;
+use App\Services\Pricing\PriceEngine;
 use App\Services\WhatsApp\BookingMessenger;
 use App\Support\AuditLog;
 use Carbon\Carbon;
@@ -116,7 +117,7 @@ class AppointmentController extends Controller
             ? User::barbers()->where('active', true)->where('attention_mode', 'citas')->orderBy('name')->get()
             : collect([$user]);
 
-        $services = Service::active()->orderBy('name')->get();
+        $services = app(PriceEngine::class)->decorate(Service::active()->orderBy('name')->get());
 
         return view('appointments.create', compact('barbers', 'services'));
     }
@@ -129,7 +130,7 @@ class AppointmentController extends Controller
             $data['barber_id'] = $request->user()->id;
         }
 
-        $data['service_price'] = ($data['service_id'] ?? null) ? Service::whereKey($data['service_id'])->value('price') : null;
+        $data += $this->priceSnapshot($data['service_id'] ?? null, $data['appointment_date'], $data['appointment_time']);
         $this->ensureBarberHandlesAppointments((int) $data['barber_id']);
 
         $appointment = Appointment::reserveSlot($data, message: 'Ese horario ya está ocupado para el barbero seleccionado. Elige otra hora.');
@@ -172,7 +173,7 @@ class AppointmentController extends Controller
             ? User::barbers()->where('active', true)->where('attention_mode', 'citas')->orderBy('name')->get()
             : collect([$user]);
 
-        $services = Service::active()->orderBy('name')->get();
+        $services = app(PriceEngine::class)->decorate(Service::active()->orderBy('name')->get());
 
         return view('appointments.edit', compact('appointment', 'barbers', 'services'));
     }
@@ -196,7 +197,14 @@ class AppointmentController extends Controller
             $data['barber_id'] = $request->user()->id;
         }
 
-        $data['service_price'] = ($data['service_id'] ?? null) ? Service::whereKey($data['service_id'])->value('price') : null;
+        // Si el servicio, la fecha y la hora no cambian, se conserva el precio ya confirmado;
+        // si cambian, se vuelve a calcular con la vigencia de la nueva fecha/hora.
+        $sameSlot = (int) ($data['service_id'] ?? 0) === (int) $appointment->service_id
+            && Carbon::parse($data['appointment_date'])->toDateString() === $appointment->appointment_date->toDateString()
+            && substr($data['appointment_time'], 0, 5) === substr((string) $appointment->appointment_time, 0, 5);
+        if (! ($sameSlot && $appointment->service_price !== null)) {
+            $data += $this->priceSnapshot($data['service_id'] ?? null, $data['appointment_date'], $data['appointment_time']);
+        }
         $this->ensureBarberHandlesAppointments((int) $data['barber_id']);
 
         $before = [];
@@ -334,6 +342,24 @@ class AppointmentController extends Controller
             'status' => ['required', 'in:'.implode(',', array_keys(Appointment::STATUSES))],
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
+    }
+
+    /** Precio vigente para la fecha/hora de la cita, con su foto de base, porcentaje y ajuste. */
+    private function priceSnapshot(?int $serviceId, string $date, string $time): array
+    {
+        $service = $serviceId ? Service::find($serviceId) : null;
+        if (! $service) {
+            return ['service_price' => null, 'price_base' => null, 'price_percentage' => null, 'price_adjustment_id' => null];
+        }
+
+        $pricing = app(PriceEngine::class)->priceFor($service, Carbon::parse($date.' '.$time));
+
+        return [
+            'service_price' => $pricing['final'],
+            'price_base' => $pricing['base'],
+            'price_percentage' => $pricing['adjustment']?->signedPercentage(),
+            'price_adjustment_id' => $pricing['adjustment']?->id,
+        ];
     }
 
     private function ensureBarberHandlesAppointments(int $barberId): void

@@ -16,6 +16,7 @@ use App\Services\AvailabilityService;
 use App\Services\BusinessHours;
 use App\Services\ClientBookingActions;
 use App\Services\ClientNotifier;
+use App\Services\Pricing\PriceEngine;
 use App\Services\Surveys\SurveyConversation;
 use App\Services\TurnQueueService;
 use App\Services\TurnService;
@@ -946,6 +947,17 @@ class WhatsappBotService
     {
         $this->saveFlow($conversation->botIdentity(), ['step' => 'menu', 'data' => [], 'history' => []]);
 
+        // El anuncio de precios va solo en la bienvenida y una única vez por conversación y ajuste.
+        // Si el bot está pausado o atiende una persona, este método no se ejecuta: no se interrumpe.
+        $engine = app(PriceEngine::class);
+        $announcement = $engine->currentAnnouncement('whatsapp');
+        if ($announcement) {
+            $key = 'price-announce:'.$conversation->id.':'.$announcement->id.':'.$announcement->updated_at->timestamp;
+            if (Cache::add($key, true, now()->addDays(30))) {
+                return $engine->announcementText($announcement)."\n\n".$this->menuText();
+            }
+        }
+
         return $this->menuText();
     }
 
@@ -1344,7 +1356,7 @@ class WhatsappBotService
     private function serviceIncludes(Service $service): string
     {
         $duration = (int) $service->duration_minutes;
-        $lines = ['✂️ *'.$service->name.'* — *'.$this->money($service->price).'*'.($duration > 0 ? ' · '.$duration.' min' : '')];
+        $lines = ['✂️ *'.$service->name.'* — *'.$this->money(app(PriceEngine::class)->effectivePrice($service)).'*'.($duration > 0 ? ' · '.$duration.' min' : '')];
 
         $included = $service->includedItems();
         $notes = $service->descriptionNotes();
@@ -1440,7 +1452,7 @@ class WhatsappBotService
                     .$this->bookingBarberText($flow['data']);
             }
             $data['date'] = now()->toDateString();
-            $flow = $this->enter($conversation->botIdentity(), $flow, 'book_confirm', $data);
+            $flow = $this->enter($conversation->botIdentity(), $flow, 'book_confirm', $this->withShownPrice($data));
 
             return $this->bookingConfirmText($flow['data']);
         }
@@ -1532,7 +1544,7 @@ class WhatsappBotService
             $data['auto_soonest'] = true;
         }
 
-        $flow = $this->enter($conversation->botIdentity(), $flow, 'book_confirm', $data);
+        $flow = $this->enter($conversation->botIdentity(), $flow, 'book_confirm', $this->withShownPrice($data));
 
         return $this->bookingConfirmText($flow['data']);
     }
@@ -1608,6 +1620,20 @@ class WhatsappBotService
         $fit = app(BusinessHours::class)->turnFit($barber, $service);
         if (! $fit['ok']) {
             return $this->turnUnavailable($conversation, $fit['message']);
+        }
+
+        // El turno paga el precio del momento del registro: si cambió desde que se mostró,
+        // se informa y se vuelve a pedir confirmación con el nuevo valor.
+        $turnPricing = app(PriceEngine::class)->priceFor($service);
+        $shown = $data['shown_price'] ?? null;
+        if ($shown !== null && abs((float) $shown - $turnPricing['final']) > 0.005) {
+            $data['shown_price'] = $turnPricing['final'];
+            $this->saveFlow($conversation->botIdentity(), ['step' => 'book_confirm', 'data' => $data, 'history' => []]);
+
+            return '⚠️ El precio de *'.$service->name.'* cambió a *'.$this->money($turnPricing['final']).'*'
+                .($turnPricing['adjustment'] ? ' ('.$turnPricing['adjustment']->name.')' : '')
+                .'. Confirma de nuevo con el valor actualizado.'."\n\n"
+                .$this->bookingConfirmText($data);
         }
 
         $name = trim((string) ($data['client_name'] ?? ''))
@@ -1774,9 +1800,30 @@ class WhatsappBotService
         }
 
         $flow['data']['time'] = $selectedTime;
-        $flow = $this->enter($conversation->botIdentity(), $flow, 'book_confirm', $flow['data']);
+        $flow = $this->enter($conversation->botIdentity(), $flow, 'book_confirm', $this->withShownPrice($flow['data']));
 
         return $this->bookingConfirmText($flow['data']);
+    }
+
+    /** Precio vigente de la reserva en curso: turnos al momento, citas a su fecha y hora programadas. */
+    private function bookingPricing(Service $service, array $data): array
+    {
+        $at = $this->bookingMode($data) === 'turno'
+            ? now()
+            : Carbon::parse(((string) ($data['date'] ?? '')).' '.((string) ($data['time'] ?? '')));
+
+        return app(PriceEngine::class)->priceFor($service, $at);
+    }
+
+    /** Recuerda el precio mostrado al cliente para detectar cambios antes de confirmar. */
+    private function withShownPrice(array $data): array
+    {
+        $service = Service::find($data['service_id'] ?? 0);
+        if ($service) {
+            $data['shown_price'] = $this->bookingPricing($service, $data)['final'];
+        }
+
+        return $data;
     }
 
     private function bookingConfirmText(array $data): string
@@ -1791,11 +1838,16 @@ class WhatsappBotService
             return $this->menuText();
         }
 
+        $pricing = $this->bookingPricing($service, $data);
         $lines = [
             '✂️ Servicio: *'.$service->name.'*',
             '💈 Barbero: *'.$barber->name.'*',
-            '💰 Valor: *'.$this->money($service->price).'*',
+            '💰 Valor: *'.$this->money($pricing['final']).'*',
         ];
+        if ($pricing['adjustment']) {
+            $percent = rtrim(rtrim(number_format((float) $pricing['adjustment']->percentage, 2, '.', ''), '0'), '.');
+            $lines[] = '🏷️ '.($pricing['adjustment']->type === 'descuento' ? 'Descuento' : 'Incremento').' del '.$percent.'% aplicado ('.$pricing['adjustment']->name.').';
+        }
         if ($turn) {
             $lines[] = '🎟️ Turno de hoy, por orden de llegada.';
         } else {
@@ -1874,13 +1926,30 @@ class WhatsappBotService
         $name = trim((string) ($data['client_name'] ?? ''))
             ?: (trim((string) $conversation->client_name) ?: 'Cliente WhatsApp');
 
+        // El precio se recalcula al confirmar: si cambió desde que se mostró, se informa y se
+        // vuelve a pedir confirmación con el nuevo valor antes de crear la cita.
+        $pricing = app(PriceEngine::class)->priceFor($service, Carbon::parse($date.' '.$time));
+        $shown = $data['shown_price'] ?? null;
+        if ($shown !== null && abs((float) $shown - $pricing['final']) > 0.005) {
+            $data['shown_price'] = $pricing['final'];
+            $flow = $this->enter($conversation->botIdentity(), $flow, 'book_confirm', $data);
+
+            return '⚠️ El precio de *'.$service->name.'* cambió a *'.$this->money($pricing['final']).'*'
+                .($pricing['adjustment'] ? ' ('.$pricing['adjustment']->name.')' : '')
+                .' para la fecha de tu cita. Confirma de nuevo con el valor actualizado.'."\n\n"
+                .$this->bookingConfirmText($flow['data']);
+        }
+
         // Comprobación y creación atómicas: el horario diario, la duración completa y los conflictos
         // se vuelven a validar dentro de la transacción aunque la lista del chat haya quedado vieja.
         try {
             $appointment = Appointment::reserveSlot([
                 'barber_id' => $barber->id,
                 'service_id' => $service->id,
-                'service_price' => $service->price,
+                'service_price' => $pricing['final'],
+                'price_base' => $pricing['base'],
+                'price_percentage' => $pricing['adjustment']?->signedPercentage(),
+                'price_adjustment_id' => $pricing['adjustment']?->id,
                 'client_name' => Str::limit($name, 120, ''),
                 'client_phone' => '+'.$contact['phone'],
                 'history_whatsapp_phone' => $contact['history_phone'],
@@ -2003,7 +2072,7 @@ class WhatsappBotService
 
     private function servicesText(): string
     {
-        $services = Service::query()->active()->orderBy('name')->get();
+        $services = app(PriceEngine::class)->decorate(Service::query()->active()->orderBy('name')->get());
 
         if ($services->isEmpty()) {
             return '⚠️ Estamos actualizando nuestro catálogo de servicios. Escríbenos en un rato y con gusto te ayudamos.';
@@ -2307,7 +2376,7 @@ class WhatsappBotService
                 'at' => $appointment->appointment_date?->toDateString().' '.substr((string) $appointment->appointment_time, 0, 5),
                 'service' => $appointment->service?->name,
                 'barber' => $appointment->barber?->name,
-                'total' => $appointment->sale?->total ?? $appointment->service?->price,
+                'total' => $appointment->sale?->total ?? $appointment->service_price ?? $appointment->service?->price,
             ]);
 
         $turns = $this->withoutUnverifiedManualContact(Turn::query(), new Turn)
@@ -2322,7 +2391,7 @@ class WhatsappBotService
                 'at' => $turn->turn_date?->toDateString().' 00:00',
                 'service' => $turn->service?->name,
                 'barber' => $turn->barber?->name,
-                'total' => $turn->sale?->total ?? $turn->service?->price,
+                'total' => $turn->sale?->total ?? $turn->service_price ?? $turn->service?->price,
             ]);
 
         $visits = $appointments->concat($turns)->sortByDesc('at')->take(5)->values();
@@ -2500,10 +2569,16 @@ class WhatsappBotService
                 }
 
                 // Cambiar la duración también vuelve a comprobar jornada, bloqueos y citas vecinas.
+                // El nuevo servicio se cobra con la vigencia de la fecha/hora ya programadas.
+                $modPricing = app(PriceEngine::class)->priceFor($service, $current->startsAt());
+
                 return Appointment::reserveSlot([
                     'barber_id' => $current->barber_id,
                     'service_id' => $service->id,
-                    'service_price' => $service->price,
+                    'service_price' => $modPricing['final'],
+                    'price_base' => $modPricing['base'],
+                    'price_percentage' => $modPricing['adjustment']?->signedPercentage(),
+                    'price_adjustment_id' => $modPricing['adjustment']?->id,
                     'appointment_date' => $current->appointment_date->toDateString(),
                     'appointment_time' => $current->startsAt()->format('H:i'),
                     'status' => $current->status,
@@ -3641,17 +3716,17 @@ class WhatsappBotService
             return collect();
         }
 
-        return Service::query()->active()->orderBy('name')->get()->values()
+        return app(PriceEngine::class)->decorate(Service::query()->active()->orderBy('name')->get()->values()
             ->filter(function (Service $service) use ($barbers) {
                 return $barbers->contains(fn (User $barber) => $barber->offersService((int) $service->id));
             })
-            ->values();
+            ->values());
     }
 
     /** Servicios activos que ofrece un barbero concreto (si no tiene configuración, todo el catálogo). */
     private function servicesForBarber(?User $barber): Collection
     {
-        $services = Service::query()->active()->orderBy('name')->get()->values();
+        $services = app(PriceEngine::class)->decorate(Service::query()->active()->orderBy('name')->get()->values());
 
         if (! $barber) {
             return $services;

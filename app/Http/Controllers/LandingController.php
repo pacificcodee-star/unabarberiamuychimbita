@@ -8,6 +8,7 @@ use App\Models\Review;
 use App\Models\Service;
 use App\Models\SiteSetting;
 use App\Models\User;
+use App\Services\Pricing\PriceEngine;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
@@ -28,7 +29,7 @@ class LandingController extends Controller
 
         $heroScenes = $this->heroScenes($featuredCuts, $slides);
 
-        $featuredServices = Service::active()->orderBy('price')->take(6)->get();
+        $featuredServices = app(PriceEngine::class)->decorate(Service::active()->orderBy('price')->take(6)->get());
         $servicesCount = Service::active()->count();
         $featuredBarbers = User::barbers()->where('active', true)->orderBy('name')->take(4)->get();
         $barbersCount = User::barbers()->where('active', true)->count();
@@ -79,7 +80,7 @@ class LandingController extends Controller
         }
 
         // Sin cortes destacados: usamos los servicios de tipo corte (con sus imágenes y datos).
-        $services = Service::active()->orderBy('price')->get();
+        $services = app(PriceEngine::class)->decorate(Service::active()->orderBy('price')->get());
         $cuts = $services->filter(fn (Service $service) => in_array($service->categoryKey(), ['corte', 'combo'], true))->values();
         if ($cuts->count() < 2) {
             $cuts = $services->values();
@@ -118,7 +119,7 @@ class LandingController extends Controller
 
     public function services()
     {
-        $services = Service::active()->orderBy('price')->get();
+        $services = app(PriceEngine::class)->decorate(Service::active()->orderBy('price')->get());
 
         return view('public.services', compact('services'));
     }

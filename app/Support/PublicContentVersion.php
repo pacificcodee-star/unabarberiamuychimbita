@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\DB;
  */
 final class PublicContentVersion
 {
-    private const TABLES = ['services', 'users', 'site_settings', 'featured_cuts', 'reviews', 'home_slides'];
+    private const TABLES = ['services', 'users', 'site_settings', 'featured_cuts', 'reviews', 'home_slides', 'price_adjustments'];
 
     private const CACHE_KEY = 'public-content:version';
 

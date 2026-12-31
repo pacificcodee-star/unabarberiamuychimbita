@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Service;
 use App\Models\Turn;
 use App\Models\User;
+use App\Services\Pricing\PriceEngine;
 use App\Services\WhatsApp\BookingMessenger;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -61,10 +62,16 @@ class TurnService
                 'updated_at' => now(),
             ]);
 
+            // El turno congela el precio del momento del registro (base + ajuste vigente).
+            $pricing = $service ? app(PriceEngine::class)->priceFor($service) : null;
+
             return Turn::create([
                 'barber_id' => $barber->id,
                 'service_id' => $data['service_id'] ?? null,
-                'service_price' => $service?->price,
+                'service_price' => $pricing['final'] ?? null,
+                'price_base' => $pricing['base'] ?? null,
+                'price_percentage' => $pricing ? $pricing['adjustment']?->signedPercentage() : null,
+                'price_adjustment_id' => $pricing['adjustment']?->id ?? null,
                 'client_name' => $data['client_name'],
                 'client_phone' => $data['client_phone'] ?? null,
                 'history_whatsapp_phone' => $data['history_whatsapp_phone'] ?? null,

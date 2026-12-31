@@ -15,6 +15,7 @@ use App\Http\Controllers\InvoiceController;
 use App\Http\Controllers\LandingController;
 use App\Http\Controllers\MyServicesController;
 use App\Http\Controllers\PosController;
+use App\Http\Controllers\PriceAdjustmentController;
 use App\Http\Controllers\PublicBookingController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\SaleController;
@@ -89,6 +90,34 @@ Route::get('/contenido/version', fn () => response()
         \App\Http\Middleware\PublicPageCache::class,
     ])
     ->middleware('throttle:120,1,public.content.version')->name('public.content.version');
+// Anuncio vigente de Gestión de precios para el emergente de la página pública. Las páginas
+// públicas se sirven desde caché: el anuncio se consulta aquí en vivo, sin sesión ni cookies.
+Route::get('/anuncio-precios', function () {
+    $engine = app(\App\Services\Pricing\PriceEngine::class);
+    $adjustment = $engine->currentAnnouncement('web');
+
+    return response()->json(['announcement' => $adjustment ? [
+        'id' => $adjustment->id,
+        'version' => $adjustment->updated_at?->getTimestamp(),
+        'type' => $adjustment->type,
+        'percentage' => rtrim(rtrim(number_format((float) $adjustment->percentage, 2, '.', ''), '0'), '.'),
+        'title' => trim((string) ($adjustment->announcement_title ?: $adjustment->name)),
+        'reason' => $adjustment->reason,
+        'body' => $adjustment->announcement_body,
+        'services' => $engine->affectedServicesLabel($adjustment),
+        'period' => $adjustment->starts_at->format('d/m/Y h:i A').' a '.$adjustment->ends_at->format('d/m/Y h:i A'),
+        'conditions' => $adjustment->conditions,
+    ] : null])->header('Cache-Control', 'no-store');
+})
+    ->withoutMiddleware([
+        \Illuminate\Cookie\Middleware\EncryptCookies::class,
+        \Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse::class,
+        \Illuminate\Session\Middleware\StartSession::class,
+        \Illuminate\View\Middleware\ShareErrorsFromSession::class,
+        \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,
+        \App\Http\Middleware\PublicPageCache::class,
+    ])
+    ->middleware('throttle:60,1,public.price.announcement')->name('public.price.announcement');
 Route::get('/reservar/horarios', [PublicBookingController::class, 'availableTimes'])->middleware('throttle:60,1,public.booking.slots')->name('public.booking.slots');
 Route::post('/reservar/cita', [PublicBookingController::class, 'storeAppointment'])->middleware('throttle:10,1,public.booking.appointment')->name('public.booking.appointment');
 Route::post('/reservar/turno', [PublicBookingController::class, 'storeTurn'])->middleware('throttle:10,1,public.booking.turn')->name('public.booking.turn');
@@ -200,6 +229,20 @@ Route::middleware(['panel-desktop', 'auth'])->group(function () {
         Route::put('/site-settings', [SiteSettingController::class, 'update'])->name('site-settings.update');
         Route::put('/site-settings/cuenta', [SiteSettingController::class, 'updateAccount'])->middleware('throttle:10,10')->name('site-settings.account');
         Route::resource('services', ServiceController::class)->except(['show']);
+
+        // Gestión de precios: incrementos y descuentos temporales con auditoría.
+        Route::prefix('precios')->name('prices.')->controller(PriceAdjustmentController::class)->group(function () {
+            Route::get('/', 'index')->name('index');
+            Route::get('/crear', 'create')->name('create');
+            Route::post('/', 'store')->name('store');
+            Route::get('/{priceAdjustment}/editar', 'edit')->name('edit');
+            Route::put('/{priceAdjustment}', 'update')->name('update');
+            Route::patch('/{priceAdjustment}/activo', 'toggle')->name('toggle');
+            Route::post('/{priceAdjustment}/duplicar', 'duplicate')->name('duplicate');
+            Route::post('/{priceAdjustment}/finalizar', 'end')->name('end');
+            Route::get('/{priceAdjustment}/vista-previa', 'preview')->name('preview');
+            Route::get('/{priceAdjustment}/historial', 'logs')->name('logs');
+        });
         Route::resource('expenses', ExpenseController::class)->except(['show']);
         Route::post('/insumos/entregas', [SupplyController::class, 'storeDelivery'])->name('supplies.deliveries.store');
         Route::delete('/insumos/entregas/{delivery}', [SupplyController::class, 'destroyDelivery'])->name('supplies.deliveries.destroy');

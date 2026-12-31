@@ -21,6 +21,8 @@ class ServiceController extends Controller
         }
 
         $services = $query->paginate(12)->withQueryString();
+        // El listado muestra el precio efectivo de hoy; el precio base real queda intacto.
+        app(\App\Services\Pricing\PriceEngine::class)->decorate($services->getCollection());
 
         // Cuántas veces se ha realizado cada servicio y cuánto ha dejado (todo el tiempo), igual que en Informes.
         $stats = \App\Models\SaleItem::query()

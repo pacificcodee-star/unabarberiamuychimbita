@@ -860,5 +860,7 @@
 {{-- Vuelve a vincular el dispositivo con sus reservas si la cookie de «Mis servicios» se perdió. --}}
 {{-- Con los enlaces legales a la vista, aparta los avisos flotantes para que no tapen el pie. --}}
 <script src="{{ asset('js/footer-guard.js') }}?v={{ file_exists(public_path('js/footer-guard.js')) ? filemtime(public_path('js/footer-guard.js')) : '1' }}" defer></script>
+{{-- Anuncio de ajustes de precios vigente (Gestión de precios); se consulta en vivo, no queda en la caché. --}}
+<script src="{{ asset('js/price-announcement.js') }}?v={{ file_exists(public_path('js/price-announcement.js')) ? filemtime(public_path('js/price-announcement.js')) : '1' }}" defer></script>
 </body>
 </html>

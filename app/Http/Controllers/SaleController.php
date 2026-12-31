@@ -63,7 +63,7 @@ class SaleController extends Controller
             ? User::barbers()->where('active', true)->orderBy('name')->get()
             : collect([$user]);
 
-        $services = Service::active()->orderBy('name')->get();
+        $services = app(\App\Services\Pricing\PriceEngine::class)->decorate(Service::active()->orderBy('name')->get());
 
         return view('sales.create', compact('barbers', 'services'));
     }

@@ -92,6 +92,7 @@
                                     @csrf
                                     <input type="hidden" name="_form" value="cita">
                                     <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}" data-idempotency-key>
+                                    <input type="hidden" name="expected_price" value="{{ old('_form') === 'cita' ? old('expected_price') : '' }}" data-expected-price>
                                     <div class="hp-field" aria-hidden="true"><label>No llenar este campo <input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
 
                                     <fieldset class="booking-step">
@@ -112,10 +113,11 @@
                                                 <select name="service_id" id="appointmentService" class="form-select {{ $fieldError('cita', 'service_id') ? 'is-invalid' : '' }}" required @if($fieldError('cita', 'service_id')) aria-invalid="true" aria-describedby="appointmentServiceError" @endif>
                                                     <option value="">Selecciona un servicio</option>
                                                     @foreach($services as $service)
-                                                        <option value="{{ $service->id }}" @selected($citaService == $service->id)>{{ $service->name }} · {{ format_money($service->price) }}</option>
+                                                        <option value="{{ $service->id }}" data-price="{{ $service->price }}" @selected($citaService == $service->id)>{{ $service->name }} · {{ format_money($service->price) }}</option>
                                                     @endforeach
                                                 </select>
                                                 @if($fieldError('cita', 'service_id'))<div class="invalid-feedback" id="appointmentServiceError"><i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ $fieldError('cita', 'service_id') }}</div>@endif
+                                                <div class="form-text" data-price-note hidden></div>
                                             </div>
                                         </div>
                                     </fieldset>
@@ -199,6 +201,16 @@
                                         <span>Tu cita quedará pendiente de confirmación.<br>Al enviar tu solicitud, podrás consultar los detalles de tu reserva en la sección «Mis servicios», donde deberás confirmar tu cita para completar el proceso.</span>
                                     </div>
 
+                                    @if($fieldError('cita', 'price_confirmed'))
+                                        <div class="alert alert-warning mt-3" role="alert">
+                                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> {{ $fieldError('cita', 'price_confirmed') }}
+                                            <div class="form-check mt-2">
+                                                <input type="checkbox" name="price_confirmed" value="1" id="appointmentPriceConfirmed" class="form-check-input" required>
+                                                <label class="form-check-label" for="appointmentPriceConfirmed">Acepto el nuevo precio y quiero continuar con mi cita</label>
+                                            </div>
+                                        </div>
+                                    @endif
+
                                     <button type="submit" class="btn btn-gold btn-lg w-100 mt-4 btn-submit-blue" data-submit-label="Enviar solicitud">
                                         <i class="bi bi-calendar2-check" aria-hidden="true"></i> Enviar solicitud
                                     </button>
@@ -250,6 +262,7 @@
                                     @csrf
                                     <input type="hidden" name="_form" value="turno">
                                     <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}" data-idempotency-key>
+                                    <input type="hidden" name="expected_price" value="{{ old('_form') === 'turno' ? old('expected_price') : '' }}" data-expected-price>
                                     <div class="hp-field" aria-hidden="true"><label>No llenar este campo <input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
 
                                     <fieldset class="booking-step">
@@ -270,7 +283,7 @@
                                                 <select name="service_id" id="turnService" class="form-select {{ $fieldError('turno', 'service_id') ? 'is-invalid' : '' }}" required @if($fieldError('turno', 'service_id')) aria-invalid="true" aria-describedby="turnServiceError" @endif>
                                                     <option value="">Selecciona un servicio</option>
                                                     @foreach($services as $service)
-                                                        <option value="{{ $service->id }}" @selected($turnoService == $service->id)>{{ $service->name }} · {{ format_money($service->price) }}</option>
+                                                        <option value="{{ $service->id }}" data-price="{{ $service->price }}" @selected($turnoService == $service->id)>{{ $service->name }} · {{ format_money($service->price) }}</option>
                                                     @endforeach
                                                 </select>
                                                 @if($fieldError('turno', 'service_id'))<div class="invalid-feedback" id="turnServiceError"><i class="bi bi-exclamation-circle" aria-hidden="true"></i>{{ $fieldError('turno', 'service_id') }}</div>@endif
@@ -329,6 +342,16 @@
                                         <span>Al registrar el turno te mostraremos tu número. Acércate a la barbería y espera tu llamado.</span>
                                     </div>
 
+                                    @if($fieldError('turno', 'price_confirmed'))
+                                        <div class="alert alert-warning mt-3" role="alert">
+                                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i> {{ $fieldError('turno', 'price_confirmed') }}
+                                            <div class="form-check mt-2">
+                                                <input type="checkbox" name="price_confirmed" value="1" id="turnPriceConfirmed" class="form-check-input" required>
+                                                <label class="form-check-label" for="turnPriceConfirmed">Acepto el nuevo precio y quiero continuar con mi turno</label>
+                                            </div>
+                                        </div>
+                                    @endif
+
                                     <button type="submit" class="btn btn-gold btn-lg w-100 mt-4" data-submit-label="Tomar turno">
                                         <i class="bi bi-person-walking" aria-hidden="true"></i> Tomar turno
                                     </button>
@@ -376,6 +399,21 @@
 <script src="{{ asset('js/booking-submit.js') }}?v={{ @filemtime(public_path('js/booking-submit.js')) }}" defer></script>
 <script>
     (() => {
+        // Precio esperado: viaja oculto con la reserva para que el servidor detecte si cambió
+        // mientras el cliente llenaba el formulario y le pida aceptar el nuevo valor.
+        document.querySelectorAll('[data-booking-form]').forEach(form => {
+            const select = form.querySelector('[name="service_id"]');
+            const expected = form.querySelector('[data-expected-price]');
+            if (!select || !expected) return;
+            const sync = () => {
+                if (form.querySelector('[name="price_confirmed"]')) return;
+                const option = select.options[select.selectedIndex];
+                expected.value = option && option.dataset.price ? option.dataset.price : '';
+            };
+            select.addEventListener('change', sync);
+            if (expected.value === '') sync();
+        });
+
         const historyLookup = document.getElementById('history-lookup');
         document.querySelectorAll('[data-history-phone]').forEach(button => {
             const phone = document.getElementById(button.dataset.historyPhone);
@@ -572,6 +610,21 @@
                 const result = await response.json();
                 if (!result || !Array.isArray(result.times)) throw Object.assign(new Error('agenda'), { kind: 'server' });
                 if (current !== requestId) return;
+                // Precio vigente para la fecha elegida: puede diferir del precio de hoy si hay
+                // una promoción o incremento programado. Se informa antes de enviar la reserva.
+                if (typeof result.price === 'number') {
+                    const expected = form.querySelector('[data-expected-price]');
+                    if (expected && !form.querySelector('[name="price_confirmed"]')) expected.value = String(result.price);
+                    const note = form.querySelector('[data-price-note]');
+                    const option = service.options[service.selectedIndex];
+                    const listed = option ? parseFloat(option.dataset.price || '0') : 0;
+                    if (note && Math.abs(listed - result.price) > 0.005) {
+                        note.textContent = 'Para la fecha elegida, este servicio cuesta $' + Math.round(result.price).toLocaleString('es-CO') + '.';
+                        note.hidden = false;
+                    } else if (note) {
+                        note.hidden = true;
+                    }
+                }
                 const displayed = Array.from(slots.querySelectorAll('input')).map(input => input.value);
                 if (quiet && JSON.stringify(displayed) === JSON.stringify(result.times)) return;
                 // Conserva la hora elegida (o la del borrador restaurado) al volver a cargar la agenda.

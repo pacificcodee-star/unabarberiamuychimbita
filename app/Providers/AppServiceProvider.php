@@ -42,7 +42,7 @@ class AppServiceProvider extends ServiceProvider
 
         // Lo que se ve en las páginas públicas cambió en el panel: se borran las copias guardadas
         // (PageCache) y la huella del contenido, para que la próxima visita vea el cambio al instante.
-        foreach ([\App\Models\Service::class, \App\Models\User::class, SiteSetting::class, \App\Models\FeaturedCut::class, \App\Models\Review::class, \App\Models\HomeSlide::class] as $model) {
+        foreach ([\App\Models\Service::class, \App\Models\User::class, SiteSetting::class, \App\Models\FeaturedCut::class, \App\Models\Review::class, \App\Models\HomeSlide::class, \App\Models\PriceAdjustment::class] as $model) {
             $model::saved(fn () => \App\Support\PublicContentVersion::changed());
             $model::deleted(fn () => \App\Support\PublicContentVersion::changed());
         }

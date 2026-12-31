@@ -54,7 +54,7 @@ class TurnController extends Controller
         $barbers = $user->isAdmin()
             ? User::barbers()->where('active', true)->where('attention_mode', 'llegada')->orderBy('name')->get()
             : collect([$user]);
-        $services = Service::active()->orderBy('name')->get();
+        $services = app(\App\Services\Pricing\PriceEngine::class)->decorate(Service::active()->orderBy('name')->get());
 
         // El bot informa la hora estimada de llegada/atención, no la hora en que se creó el registro.
         // El panel debe usar exactamente la misma estimación de la fila para evitar mostrar dos horas distintas.

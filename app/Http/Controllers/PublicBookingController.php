@@ -12,6 +12,7 @@ use App\Models\User;
 use App\Services\AvailabilityService;
 use App\Services\BusinessHours;
 use App\Services\ClientNotifier;
+use App\Services\Pricing\PriceEngine;
 use App\Services\TurnService;
 use App\Services\WhatsApp\BookingMessenger;
 use App\Services\WhatsApp\WhatsAppInbox;
@@ -59,6 +60,10 @@ class PublicBookingController extends Controller
             'times' => array_column($slots, 'start'),
             'slots' => $slots,
         ];
+        // Precio vigente para la fecha consultada (puede diferir del de hoy por un ajuste programado).
+        if ($serviceId && ($pricedService = Service::find($serviceId))) {
+            $payload['price'] = app(PriceEngine::class)->effectivePrice($pricedService, Carbon::parse($date));
+        }
         if ($slots === []) {
             $payload['next'] = $availability->nextAvailable($barber, $serviceId, $date, $own?->id);
         }
@@ -68,7 +73,7 @@ class PublicBookingController extends Controller
 
     public function index(Request $request)
     {
-        $services = Service::active()->orderBy('name')->get();
+        $services = app(PriceEngine::class)->decorate(Service::active()->orderBy('name')->get());
         $appointmentBarbers = User::barbers()
             ->where('active', true)
             ->where('attention_mode', 'citas')
@@ -135,6 +140,8 @@ class PublicBookingController extends Controller
             'appointment_date' => ['required', 'date', 'after_or_equal:today', 'before_or_equal:'.$maxBookingDate],
             'appointment_time' => ['required', 'date_format:H:i'],
             'notes' => ['nullable', 'string', 'max:500'],
+            'expected_price' => ['nullable', 'numeric', 'min:0'],
+            'price_confirmed' => ['nullable', 'boolean'],
         ], [
             'service_id.required' => 'Selecciona un servicio.',
             'service_id.exists' => 'El servicio seleccionado ya no está disponible. Elige otro.',
@@ -170,12 +177,30 @@ class PublicBookingController extends Controller
         // La casilla de avisos por WhatsApp queda siempre marcada y bloqueada en el formulario.
         $whatsappConsent = true;
 
+        // La cita paga el precio vigente para su fecha y hora programadas (no el de hoy).
+        $service = Service::whereKey($data['service_id'])->first();
+        $pricing = app(PriceEngine::class)->priceFor($service, Carbon::parse($appointmentDate.' '.$data['appointment_time']));
+
+        // Si el precio cambió mientras el cliente llenaba el formulario, se le informa y debe
+        // aceptar el nuevo valor antes de que la cita quede registrada.
+        $expected = $request->input('expected_price');
+        if ($expected !== null && $expected !== '' && abs((float) $expected - $pricing['final']) > 0.005 && ! $request->boolean('price_confirmed')) {
+            throw ValidationException::withMessages([
+                'price_confirmed' => 'El precio de este servicio cambió a '.format_money($pricing['final']).' para la fecha de tu cita'.
+                    ($pricing['adjustment'] ? ' ('.$pricing['adjustment']->name.')' : '').
+                    '. Marca la casilla de aceptación para continuar con el nuevo precio.',
+            ]);
+        }
+
         // Se vuelve a comprobar el horario en el servidor, con bloqueo, al momento de guardar.
         // El precio se congela con el servicio para que el historial no cambie si luego se edita.
         $appointment = Appointment::reserveSlot([
             'barber_id' => $barber->id,
             'service_id' => $data['service_id'],
-            'service_price' => Service::whereKey($data['service_id'])->value('price'),
+            'service_price' => $pricing['final'],
+            'price_base' => $pricing['base'],
+            'price_percentage' => $pricing['adjustment']?->signedPercentage(),
+            'price_adjustment_id' => $pricing['adjustment']?->id,
             'client_name' => $data['client_name'],
             'client_phone' => $data['client_phone'],
             'client_email' => $data['client_email'] ?? null,
@@ -248,6 +273,8 @@ class PublicBookingController extends Controller
             'whatsapp_consent' => ['nullable', 'boolean'],
             'payment_method' => ['required', Rule::in($enabled)],
             'notes' => ['nullable', 'string', 'max:500'],
+            'expected_price' => ['nullable', 'numeric', 'min:0'],
+            'price_confirmed' => ['nullable', 'boolean'],
         ], [
             'service_id.required' => 'Selecciona un servicio.',
             'service_id.exists' => 'El servicio seleccionado ya no está disponible. Elige otro.',
@@ -282,6 +309,19 @@ class PublicBookingController extends Controller
 
         // La casilla de avisos por WhatsApp queda siempre marcada y bloqueada en el formulario.
         $data['whatsapp_consent'] = true;
+
+        // El turno paga el precio vigente en el momento del registro. Si cambió mientras el
+        // cliente llenaba el formulario, debe aceptar el nuevo valor antes de continuar.
+        $turnServiceModel = Service::whereKey($data['service_id'])->first();
+        $turnPricing = app(PriceEngine::class)->priceFor($turnServiceModel);
+        $expected = $request->input('expected_price');
+        if ($expected !== null && $expected !== '' && abs((float) $expected - $turnPricing['final']) > 0.005 && ! $request->boolean('price_confirmed')) {
+            throw ValidationException::withMessages([
+                'price_confirmed' => 'El precio de este servicio cambió a '.format_money($turnPricing['final']).
+                    ($turnPricing['adjustment'] ? ' ('.$turnPricing['adjustment']->name.')' : '').
+                    '. Marca la casilla de aceptación para continuar con el nuevo precio.',
+            ]);
+        }
 
         $turn = $turnService->createFor($barber, $data);
         ClientServiceAccess::remember($request, $turn);

@@ -64,6 +64,7 @@
             @if($isAdmin)
                 <x-sidebar.section title="Catálogo" tone="amber">
                     <x-sidebar.item route="services.index" active="services.*" icon="bi bi-scissors" label="Servicios" />
+                    <x-sidebar.item route="prices.index" active="prices.*" icon="bi bi-tags" label="Gestión de precios" />
                     <x-sidebar.item route="supplies.index" active="supplies.*" icon="bi bi-box-seam" label="Insumos" />
                 </x-sidebar.section>
 
