@@ -193,6 +193,48 @@ class ReminderSafeguardTest extends TestCase
         $this->assertCount(0, $this->alerts());
     }
 
+    public function test_fallo_de_whatsapp_se_alerta_aunque_el_push_haya_salido(): void
+    {
+        $barber = $this->turnBarber();
+        $turn = app(TurnService::class)->createFor($barber, [
+            'client_name' => 'Cliente Canales',
+            'client_phone' => '3000000399',
+            'whatsapp_consent' => true,
+            'service_id' => $this->service->id,
+        ], notify: false, advanceQueue: false);
+
+        $base = $turn->notificationKey().':turn_called';
+        foreach ([
+            ['push', ClientNotification::SENT, null],
+            ['whatsapp', ClientNotification::FAILED, 'WhatsApp Business no está configurado.'],
+        ] as [$channel, $status, $error]) {
+            ClientNotification::create([
+                'notifiable_type' => $turn->getMorphClass(),
+                'notifiable_id' => $turn->id,
+                'type' => 'turn_called',
+                'channel' => $channel,
+                'title' => 'Llamado de turno',
+                'body' => '¡Llegó tu turno!',
+                'url' => '/',
+                'dedupe_key' => $base.':'.$channel,
+                'scheduled_for' => now(),
+                'expires_at' => now()->addHour(),
+                'status' => $status,
+                'attempts' => 1,
+                'last_error' => $error,
+                'sent_at' => $status === ClientNotification::SENT ? now() : null,
+            ]);
+        }
+
+        app(ClientNotifier::class)->scheduleTurnArrival($turn, now()->addMinutes(20));
+        app(ReminderSafeguard::class)->run();
+
+        $alert = $this->alerts()->first(fn ($item) => str_contains((string) $item->url, '/turns?aviso=turno-'.$turn->id.'-aviso-'));
+        $this->assertNotNull($alert);
+        $this->assertStringContainsString('WhatsApp', (string) $alert->body);
+        $this->assertStringContainsString('falló', (string) $alert->body);
+    }
+
     public function test_turno_con_contacto_manual_sin_push_alerta_al_equipo(): void
     {
         $barber = $this->turnBarber();
