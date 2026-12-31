@@ -126,7 +126,7 @@ class TurnController extends Controller
         try {
             [$turn, $previousStatus, $note] = DB::transaction(function () use ($request, $turn, $data) {
                 $barberId = (int) $turn->barber_id;
-                User::whereKey($barberId)->lockForUpdate()->firstOrFail();
+                $barber = User::whereKey($barberId)->lockForUpdate()->firstOrFail();
                 $current = Turn::whereKey($turn->id)->lockForUpdate()->firstOrFail();
 
                 if ((int) $current->barber_id !== $barberId) {
@@ -144,6 +144,21 @@ class TurnController extends Controller
                 }
 
                 $previousStatus = $current->status;
+                if ($previousStatus === 'esperando' && in_array($data['status'], ['llamado', 'atendiendo'], true)) {
+                    $ahead = Turn::where('barber_id', $barberId)->whereDate('turn_date', today())
+                        ->where(fn ($query) => $query->whereIn('status', ['llamado', 'atendiendo'])
+                            ->orWhere(fn ($waiting) => $waiting->where('status', 'esperando')
+                                ->where('turn_number', '<', $current->turn_number)))
+                        ->exists();
+                    if ($ahead) {
+                        throw ValidationException::withMessages(['status' => 'El barbero tiene otro turno en curso o hay clientes esperando antes.']);
+                    }
+                    $calling = $data['status'] === 'llamado';
+                    if (! app(TurnQueueService::class)->canCallNow($barber, $current, now(), $calling)) {
+                        throw ValidationException::withMessages(['status' => 'El turno no cabe en el horario disponible del barbero en este momento.']);
+                    }
+                }
+
                 $attributes = ['status' => $data['status']];
 
                 if ($data['status'] === 'llamado') {
@@ -177,6 +192,14 @@ class TurnController extends Controller
                 }
 
                 $current->update($attributes);
+                if ($previousStatus === 'cancelado' && $current->status === 'esperando') {
+                    $queue = app(TurnQueueService::class);
+                    $waiting = Turn::where('barber_id', $barberId)->whereDate('turn_date', today())->where('status', 'esperando')->count();
+                    if (! $current->turn_date->isToday() || ! $barber->active || $barber->attention_mode !== 'llegada'
+                        || count($queue->estimates($barberId)) < $waiting) {
+                        throw ValidationException::withMessages(['status' => 'La agenda de hoy no permite reactivar este turno sin desplazar otro fuera de horario.']);
+                    }
+                }
                 $note = app(\App\Services\AttendedServiceRecorder::class)->sync($current, $request->input('payment_method'));
 
                 return [$current, $previousStatus, $note];

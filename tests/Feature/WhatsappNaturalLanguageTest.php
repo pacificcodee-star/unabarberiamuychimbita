@@ -412,4 +412,60 @@ class WhatsappNaturalLanguageTest extends TestCase
             'barber_id' => $this->andres->id, 'service_id' => $this->corte->id, 'date' => '2026-12-31',
         ]))->assertOk()->json('times'));
     }
+
+    public function test_el_bot_y_la_web_aprovechan_una_media_hora_exacta_solo_si_cabe_el_servicio(): void
+    {
+        $this->prepararAgenda();
+        $this->ocupar('15:00', 'pendiente');
+        $this->ocupar('16:00', 'confirmada');
+        $this->ocupar('16:30', 'confirmada');
+        $this->ocupar('17:00', 'pendiente');
+
+        $web = fn (Service $service) => $this->getJson(route('public.booking.slots', [
+            'barber_id' => $this->andres->id, 'service_id' => $service->id, 'date' => '2026-12-31',
+        ]))->assertOk()->json('times');
+        $this->assertSame([], $web($this->combo));
+        $this->assertSame(['15:30'], $web($this->corte));
+
+        $this->escribir('cita con Jeider');
+        $this->escribir('Ana Gomez');
+        $this->escribir('corte');
+        $this->assertStringContainsString('3:30 p. m.', $this->escribir('Para mañana'));
+        $this->assertSame(['15:30'], Cache::get('wa.bot.flow.573001234567')['data']['slots']);
+        $this->assertStringContainsString('Revisa los detalles', $this->escribir('3:30 pm'));
+        $this->escribir('sí');
+        $this->assertDatabaseHas('appointments', ['client_name' => 'Ana Gomez', 'status' => 'confirmada']);
+        $this->assertSame([], $web($this->corte));
+    }
+
+    public function test_el_turno_mas_rapido_considera_pausas_y_revalida_al_confirmar(): void
+    {
+        $this->carlos->unavailabilities()->create(['weekday' => 3, 'start_time' => '10:25', 'end_time' => '12:00']);
+        app(TurnService::class)->createFor($this->diego, [
+            'service_id' => $this->corte->id, 'client_name' => 'Primero',
+        ], notify: false, advanceQueue: false);
+
+        $this->escribir('turno más rápido');
+        $this->escribir('Ana Gomez');
+        $this->assertStringContainsString('*Diego Turno*', $this->escribir('corte'));
+        $this->diego->unavailabilities()->create(['date' => today()]);
+        $this->escribir('sí');
+        $this->assertDatabaseCount('turns', 1);
+    }
+
+    public function test_la_consulta_general_separa_duraciones_y_nunca_anuncia_fila_libre_durante_un_bloqueo(): void
+    {
+        $this->beto->update(['active' => false]);
+        $this->diego->update(['active' => false]);
+        $this->andres->offeredServices()->sync([$this->corte->id, $this->combo->id]);
+        $this->andres->unavailabilities()->create(['date' => today(), 'start_time' => '10:30', 'end_time' => '23:59']);
+        $this->carlos->unavailabilities()->create(['date' => today()]);
+        $this->escribir('barberos');
+        $text = $this->escribir('2');
+        $this->assertStringContainsString('Corte (30 min) — Hoy', $text);
+        $this->assertStringContainsString('10:00 a. m. – 10:30 a. m.', $text);
+        $this->assertStringContainsString('Corte + Barba (45 min) — Mañana', $text);
+        $this->assertStringContainsString('sin turno disponible ahora', $text);
+        $this->assertStringNotContainsString('fila libre', $text);
+    }
 }

@@ -8,6 +8,7 @@ use App\Models\SiteSetting;
 use App\Models\Turn;
 use App\Models\User;
 use App\Services\BusinessHours;
+use App\Services\TurnQueueService;
 use App\Services\TurnService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -280,5 +281,93 @@ class BusinessHoursAvailabilityTest extends TestCase
         $this->assertContains('09:30', Appointment::availableTimes($barber, self::WED, $appointment->id, $corte));
         Appointment::reserveSlot(['barber_id' => $barber->id, 'appointment_date' => self::WED, 'appointment_time' => '09:30'], $appointment);
         $this->assertSame('09:30', substr((string) $appointment->fresh()->appointment_time, 0, 5));
+    }
+
+    public function test_cada_hueco_inicia_al_final_de_cita_o_bloqueo_y_se_consulta_de_nuevo(): void
+    {
+        $this->setHours(['wed' => '08:00 - 11:15']);
+        $barber = $this->citaBarber();
+        $short = $this->service(30);
+        $long = $this->service(45);
+        $this->book($barber, $long, self::WED, '08:00');
+        $this->book($barber, $long, self::WED, '09:15');
+        $barber->unavailabilities()->create(['weekday' => 3, 'start_time' => '10:00', 'end_time' => '10:45']);
+        $slots = fn (Service $s) => Appointment::availableTimes($barber, self::WED, service: $s);
+        $this->assertSame(['08:45', '10:45'], $slots($short));
+        $this->assertSame([], $slots($long));
+        $block = $barber->unavailabilities()->create(['date' => self::WED, 'start_time' => '08:59', 'end_time' => '09:01']);
+        $this->assertSame(['10:45'], $slots($short));
+        $this->assertRejected(fn () => $this->book($barber, $short, self::WED, '08:44'));
+        $block->delete();
+        $this->assertSame(['08:45', '10:45'], $slots($short));
+    }
+
+    public function test_la_fila_espera_al_fin_del_bloqueo_y_descarta_lo_que_no_cabe_antes_del_cierre(): void
+    {
+        $this->travelTo(Carbon::parse(self::WED.' 10:00:00'));
+        $this->setHours(['wed' => '08:00 - 12:20']);
+        $barber = $this->turnBarber();
+        $short = $this->service(30);
+        $barber->unavailabilities()->create(['weekday' => 3, 'start_time' => '10:20', 'end_time' => '11:00']);
+        $queue = app(TurnQueueService::class);
+        $take = fn () => app(TurnService::class)->createFor($barber, [
+            'service_id' => $short->id, 'client_name' => 'Prueba',
+        ], notify: false, advanceQueue: false);
+        $first = $take();
+        $second = $take();
+        $this->assertSame('11:10', $queue->estimatedArrivalAt($first)?->format('H:i'));
+        $this->assertSame('11:50', $queue->estimatedArrivalAt($second)?->format('H:i'));
+        $this->assertRejected($take, 'barber_id');
+        $queue->advance($barber->id);
+        $this->assertFalse($queue->callNextManually($barber)['ok']);
+        $this->assertSame('esperando', $first->fresh()->status);
+        $this->travelTo(Carbon::parse(self::WED.' 11:00:00'));
+        $queue->advance($barber->id);
+        $this->assertSame('llamado', $first->fresh()->status);
+        $barber->unavailabilities()->create(['date' => self::WED, 'start_time' => '12:00', 'end_time' => '12:10']);
+        $this->assertNull($queue->estimatedArrivalAt($second));
+    }
+
+    public function test_turnos_revalidan_modalidad_servicio_y_bloqueos_con_datos_actuales(): void
+    {
+        $this->travelTo(Carbon::parse(self::WED.' 10:00:00'));
+        $this->setHours(['wed' => '08:00 - 20:00']);
+        $barber = $this->turnBarber();
+        $cut = $this->service(30);
+        $take = fn () => app(TurnService::class)->createFor($barber, [
+            'service_id' => $cut->id, 'client_name' => 'Prueba',
+        ], notify: false, advanceQueue: false);
+        $cut->update(['active' => false]);
+        $this->assertRejected($take, 'service_id');
+        $cut->update(['active' => true]);
+        $barber->offeredServices()->sync([$this->service(40)->id]);
+        $this->assertRejected($take, 'service_id');
+        $barber->offeredServices()->sync([$cut->id]);
+        $barber->fresh()->update(['attention_mode' => 'citas']);
+        $this->assertRejected($take, 'barber_id');
+        $barber->fresh()->update(['attention_mode' => 'llegada']);
+        $barber->unavailabilities()->create(['date' => self::WED]);
+        $this->assertRejected($take, 'barber_id');
+        $this->assertDatabaseCount('turns', 0);
+    }
+
+    public function test_el_panel_no_se_salta_la_fila_ni_reactiva_un_turno_si_ya_no_cabe(): void
+    {
+        $this->travelTo(Carbon::parse(self::WED.' 10:00:00'));
+        $this->setHours(['wed' => '08:00 - 11:20']);
+        $this->actingAs(User::factory()->create(['role' => 'admin', 'active' => true]));
+        $barber = $this->turnBarber();
+        $cut = $this->service(30);
+        $take = fn () => app(TurnService::class)->createFor($barber, [
+            'service_id' => $cut->id, 'client_name' => 'Prueba',
+        ], notify: false, advanceQueue: false);
+        $first = $take();
+        $second = $take();
+        $this->patch(route('turns.status', $second), ['status' => 'llamado'])->assertSessionHasErrors('status');
+        $first->update(['status' => 'cancelado']);
+        $this->travel(1)->minute();
+        $this->patch(route('turns.status', $first), ['status' => 'esperando'])->assertSessionHasErrors('status');
+        $this->assertSame('cancelado', $first->fresh()->status);
+        $this->assertSame('esperando', $second->fresh()->status);
     }
 }

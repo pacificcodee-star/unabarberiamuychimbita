@@ -139,7 +139,12 @@
                         <td><span class="agenda-time">#{{ $turn->turn_number }}</span></td>
                         <td class="text-nowrap">
                             {{ ($turnTimes[$turn->id]['time'] ?? $turn->created_at)->format('h:i A') }}
-                            <div class="small text-muted">{{ $turnTimes[$turn->id]['label'] ?? 'Registro' }}</div>
+                            <div class="small text-muted">
+                                {{ $turnTimes[$turn->id]['label'] ?? 'Registro' }}
+                                @if (($turnTimes[$turn->id]['label'] ?? null) === 'Hora aproximada')
+                                    <div>Registro {{ $turn->created_at->format('h:i A') }}</div>
+                                @endif
+                            </div>
                         </td>
                         <td>
                             <div class="fw-semibold">{{ $turn->client_name }}</div>

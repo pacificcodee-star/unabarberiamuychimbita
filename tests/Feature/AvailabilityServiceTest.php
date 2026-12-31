@@ -271,4 +271,33 @@ class AvailabilityServiceTest extends TestCase
         $offered->update(['active' => false]);
         $this->assertSame([], $availability->availableSlots($this->barber, self::DAY, $offered));
     }
+
+    public function test_a_waiting_turn_is_projected_after_an_appointment_and_a_break_on_every_channel(): void
+    {
+        $appointment = $this->book('10:20');
+        $this->barber->unavailabilities()->create(['weekday' => 4, 'start_time' => '10:50', 'end_time' => '11:03']);
+        $this->travelTo(Carbon::parse(self::DAY.' 10:00:17'));
+        $turn = Turn::create([
+            'barber_id' => $this->barber->id, 'service_id' => $this->service30->id,
+            'client_name' => 'Turno', 'turn_date' => self::DAY, 'turn_number' => 1, 'status' => 'esperando',
+        ]);
+        $queue = app(TurnQueueService::class);
+        $this->assertSame('11:13', $queue->estimatedArrivalAt($turn)?->format('H:i'));
+        $this->assertSame('11:43', $this->starts()[0]);
+        $appointment->update(['status' => 'cancelada']);
+        $this->assertSame('10:10:17', $queue->estimatedArrivalAt($turn)?->format('H:i:s'));
+        $this->assertSame('11:03', $this->starts()[0]);
+        $this->barber->unavailabilities()->delete();
+        $this->assertSame('10:41', $this->starts()[0]);
+        Appointment::reserveSlot($this->attributes('10:41'), requireListedSlot: true);
+    }
+
+    public function test_the_remaining_gap_today_can_fit_a_service_before_the_next_grid_time(): void
+    {
+        $this->book('10:47');
+        $this->travelTo(Carbon::parse(self::DAY.' 10:16:14'));
+        $this->assertSame('10:17', $this->starts()[0]);
+        $this->travel(1)->minute();
+        $this->assertSame('11:17', $this->starts()[0]);
+    }
 }

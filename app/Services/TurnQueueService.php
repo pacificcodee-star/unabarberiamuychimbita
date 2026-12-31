@@ -138,7 +138,7 @@ class TurnQueueService
             $waiting = $turns->filter(fn (Turn $t) => $t->status === 'esperando')->values();
             $events = isset($finished) ? [['finished', $finished, false]] : [];
 
-            if ($auto && ! $active && $waiting->isNotEmpty() && ! $barber->isUnavailableAt($now->toDateString(), $now->format('H:i'))) {
+            if ($auto && ! $active && $waiting->isNotEmpty() && $this->canCallNow($barber, $waiting->first(), $now)) {
                 $next = $waiting->shift();
                 $next->update([
                     'status' => 'llamado',
@@ -171,7 +171,7 @@ class TurnQueueService
     public function callNextManually(User $barber): array
     {
         $result = DB::transaction(function () use ($barber) {
-            User::whereKey($barber->id)->lockForUpdate()->first();
+            $barber = User::whereKey($barber->id)->lockForUpdate()->firstOrFail();
             $turns = $this->openTurns($barber->id);
 
             if ($called = $turns->firstWhere('status', 'llamado')) {
@@ -200,6 +200,10 @@ class TurnQueueService
                 return ['ok' => $events !== [], 'message' => $events !== [] ? 'Servicio finalizado. No hay más turnos esperando.' : "No hay turnos esperando para {$barber->name}.", 'events' => $events];
             }
 
+            if (! $this->canCallNow($barber, $next, now())) {
+                return ['ok' => false, 'message' => 'El turno no cabe en el horario disponible del barbero en este momento.', 'events' => $events];
+            }
+
             $next->update([
                 'status' => 'llamado',
                 'called_at' => now(),
@@ -220,6 +224,24 @@ class TurnQueueService
         return ['ok' => $result['ok'], 'message' => $result['message']];
     }
 
+    /** En el momento del llamado se vuelven a comprobar apertura, pausas y cierre. */
+    public function canCallNow(User $barber, Turn $turn, Carbon $now, bool $withGrace = true): bool
+    {
+        if (! $barber->active || $barber->attention_mode !== 'llegada' || ! $turn->turn_date?->isSameDay($now)) {
+            return false;
+        }
+        $hours = app(BusinessHours::class);
+        $window = $hours->window($now);
+        $minutes = $this->durationMinutes($turn) + ($withGrace ? $this->graceMinutes() : 0);
+        if (! $window || $now->lt($window['opening']) || $now->copy()->addMinutes($minutes)->gt($window['closing'])) {
+            return false;
+        }
+
+        $busy = $hours->occupiedRanges($barber, $now->toDateString());
+
+        return $hours->nextFreeStart($now, $minutes, $busy)->eq($now);
+    }
+
     /**
      * Posición y horas estimadas de cada turno en espera de un barbero.
      *
@@ -230,10 +252,10 @@ class TurnQueueService
         return $this->walkQueue($barberId)[0];
     }
 
-    /** Momento en que el barbero queda libre para llamar a un turno nuevo (ahora si la fila está vacía). */
-    public function freeAt(int $barberId): Carbon
+    /** Primer llamado posible al final de la fila, dejando espacio para llegada y servicio. */
+    public function freeAt(int $barberId, int $minutes = 1, ?Carbon $now = null): Carbon
     {
-        return $this->walkQueue($barberId)[1];
+        return $this->walkQueue($barberId, $minutes, $now)[1];
     }
 
     /** Hora aproximada de llegada del turno según la fila actual, o null si ya no está esperando hoy. */
@@ -246,38 +268,56 @@ class TurnQueueService
         return $this->estimates((int) $turn->barber_id)[$turn->id]['start_at'] ?? null;
     }
 
-    /** @return array{0: array<int, array{ahead:int, call_at:Carbon, start_at:Carbon, end_at:Carbon}>, 1: Carbon} */
-    private function walkQueue(int $barberId): array
+    /** @return array{0: array<int, array{ahead:int, call_at:Carbon, start_at:Carbon, end_at:Carbon}>, 1: Carbon, 2: list<array{0: Carbon, 1: Carbon}>} */
+    private function walkQueue(int $barberId, int $minutes = 1, ?Carbon $now = null, ?array $fixed = null): array
     {
-        $now = now();
+        $now ??= now();
+        $hours = app(BusinessHours::class);
+        $window = $hours->window($now);
+        $barber = User::find($barberId);
+        if (! $window || ! $barber?->active) {
+            return [[], $now->copy()->addDay()->startOfDay(), []];
+        }
+        $busy = $fixed ?? $hours->occupiedRanges($barber, $now->toDateString());
+        $ranges = [];
         $grace = $this->graceMinutes();
-        $cursor = $now->copy();
+        $cursor = $now->lt($window['opening']) ? $window['opening']->copy() : $now->copy();
         $ahead = 0;
         $estimates = [];
 
-        foreach ($this->openTurns($barberId) as $turn) {
+        // Primero consumir el trabajo en curso. Una reactivación puede dejar en espera
+        // un número anterior al del cliente que ya está en la silla.
+        [$active, $waiting] = $this->openTurns($barberId, $now)->partition(fn (Turn $turn) => $turn->status !== 'esperando');
+        foreach ($active as $turn) {
             $duration = $this->durationMinutes($turn);
-
             if ($turn->status === 'atendiendo') {
                 $end = ($turn->started_at ?: $turn->called_at ?: $now)->copy()->addMinutes($duration);
-                $cursor = $end->gt($now) ? $end : $now->copy();
-                $ahead++;
-            } elseif ($turn->status === 'llamado') {
-                $start = $this->expectedStart($turn);
-                $end = ($start->gt($now) ? $start : $now->copy())->addMinutes($duration);
-                $cursor = $end;
-                $ahead++;
             } else {
-                $callAt = $cursor->copy();
-                $startAt = $callAt->copy()->addMinutes($grace);
-                $endAt = $startAt->copy()->addMinutes($duration);
-                $estimates[$turn->id] = ['ahead' => $ahead, 'call_at' => $callAt, 'start_at' => $startAt, 'end_at' => $endAt];
-                $cursor = $endAt->copy();
-                $ahead++;
+                $start = $this->expectedStart($turn)->max($cursor);
+                $end = $hours->nextFreeStart($start, $duration, $busy)->addMinutes($duration);
             }
+            if ($end->gt($now)) {
+                $ranges[] = [$now->copy(), $end];
+            }
+            $cursor = $cursor->max($end);
+            $ahead++;
+        }
+        foreach ($waiting as $turn) {
+            $duration = $this->durationMinutes($turn);
+            $callAt = $hours->nextFreeStart($cursor, $grace + $duration, $busy);
+            $startAt = $callAt->copy()->addMinutes($grace);
+            $endAt = $startAt->copy()->addMinutes($duration);
+            if ($endAt->gt($window['closing'])) {
+                // No saltar al siguiente ni anunciar una hora de atención fuera de jornada.
+                return [$estimates, $endAt, $ranges];
+            }
+            $ranges[] = [$callAt, $endAt];
+            $estimates[$turn->id] = ['ahead' => $ahead, 'call_at' => $callAt, 'start_at' => $startAt, 'end_at' => $endAt];
+            $cursor = $endAt;
+            $ahead++;
         }
 
-        return [$estimates, $cursor];
+        return [$estimates, $hours->nextFreeStart($cursor, $minutes, $busy), $ranges];
     }
 
     /**
@@ -299,10 +339,11 @@ class TurnQueueService
             ->pluck('barber_id');
 
         foreach ($barberIds as $barberId) {
-            foreach ($this->estimates((int) $barberId) as $turnId => $estimate) {
-                $turn = Turn::with(['barber', 'service'])->find($turnId);
-
-                if (! $turn || $turn->status !== 'esperando') {
+            $estimates = $this->estimates((int) $barberId);
+            foreach ($this->openTurns((int) $barberId)->where('status', 'esperando') as $turn) {
+                $estimate = $estimates[$turn->id] ?? null;
+                if (! $estimate) {
+                    $this->notifier->cancelPending($turn, [...ClientNotifier::ARRIVAL_TYPES, 'turn_reminder', 'turn_next']);
                     continue;
                 }
 
@@ -347,64 +388,27 @@ class TurnQueueService
      *
      * @return list<array{0: Carbon, 1: Carbon}>
      */
-    public function occupiedRanges(int $barberId, string $date): array
+    public function occupiedRanges(int $barberId, string $date, ?array $fixed = null): array
     {
-        $turns = Turn::query()
-            ->with('service')
-            ->where('barber_id', $barberId)
-            ->whereDate('turn_date', $date)
-            ->whereIn('status', self::OPEN)
-            ->orderBy('turn_number')
-            ->get();
-
-        if ($turns->isEmpty()) {
-            return [];
-        }
-
-        $now = now();
         $day = Carbon::parse($date)->startOfDay();
-        if ($date !== $now->toDateString()) {
-            return [[$day->copy(), $day->copy()->endOfDay()->addSecond()]];
+        if (! $day->isToday()) {
+            $open = Turn::where('barber_id', $barberId)->whereDate('turn_date', $date)
+                ->whereIn('status', self::OPEN)->exists();
+
+            return $open ? [[$day, $day->copy()->addDay()]] : [];
         }
 
-        $grace = $this->graceMinutes();
-        $cursor = $now->copy();
-        $ranges = [];
-
-        foreach ($turns as $turn) {
-            $duration = $this->durationMinutes($turn);
-
-            if ($turn->status === 'atendiendo') {
-                $start = $turn->started_at ?: $turn->called_at ?: $now->copy();
-                $end = $start->copy()->addMinutes($duration);
-                if ($end->gt($now)) {
-                    $ranges[] = [$start->copy(), $end];
-                }
-                $cursor = $end->gt($cursor) ? $end->copy() : $cursor->copy();
-            } elseif ($turn->status === 'llamado') {
-                $called = $turn->called_at ?: $turn->updated_at ?: $now->copy();
-                $from = $called->lt($now) ? $now->copy() : $called->copy();
-                $start = $this->expectedStart($turn);
-                $end = ($start->gt($now) ? $start : $now->copy())->addMinutes($duration);
-                $ranges[] = [$from, $end];
-                $cursor = $end->gt($cursor) ? $end->copy() : $cursor->copy();
-            } else {
-                $callAt = $cursor->copy();
-                $endAt = $callAt->copy()->addMinutes($grace + $duration);
-                $ranges[] = [$callAt, $endAt];
-                $cursor = $endAt->copy();
-            }
-        }
-
-        return $ranges;
+        // La agenda y las estimaciones de la fila usan la misma proyección, incluso
+        // si el barbero cambió de modalidad y todavía hay turnos abiertos.
+        return $this->walkQueue($barberId, fixed: $fixed)[2];
     }
 
-    private function openTurns(int $barberId)
+    private function openTurns(int $barberId, ?Carbon $at = null)
     {
         return Turn::query()
             ->with(['service', 'barber'])
             ->where('barber_id', $barberId)
-            ->whereDate('turn_date', now()->toDateString())
+            ->whereDate('turn_date', ($at ?? now())->toDateString())
             ->whereIn('status', self::OPEN)
             ->orderBy('turn_number')
             ->get();
@@ -426,8 +430,8 @@ class TurnQueueService
                     if ($automatic) {
                         StaffNotification::record('turn_called', "Turno #{$turn->turn_number} llamado: {$turn->client_name}", 'Se le avisó que puede pasar. Tiene '.$this->graceMinutes().' minutos para llegar.', $url, $barberId);
                     }
-                } else {
-                    $this->notifier->turnNext($turn, $estimates[$turn->id]['start_at'] ?? null);
+                } elseif (isset($estimates[$turn->id])) {
+                    $this->notifier->turnNext($turn, $estimates[$turn->id]['start_at']);
                 }
             }
 

@@ -144,11 +144,17 @@ class BusinessHours
         }
 
         $queue = app(TurnQueueService::class);
-        $callAt = $queue->freeAt($barber->id);
-        $callAt = $callAt->gt($now) ? $callAt : $now->copy();
-        $endsAt = $callAt->copy()->addMinutes($queue->graceMinutes() + $this->serviceMinutes($service));
+        $minutes = $queue->graceMinutes() + $this->serviceMinutes($service);
+        $callAt = $queue->freeAt($barber->id, $minutes, $now);
+        $endsAt = $callAt->copy()->addMinutes($minutes);
         $closing = $state['closing'];
 
+        if (! $callAt->isSameDay($now) || $callAt->gte($closing)) {
+            return [
+                'ok' => false, 'ends_at' => null, 'closing' => $closing,
+                'message' => 'Con la fila y los bloqueos de hoy, '.$barber->name.' ya no tiene espacio para este servicio. Puedes elegir otro profesional o agendar una cita.',
+            ];
+        }
         if ($endsAt->gt($closing)) {
             return [
                 'ok' => false,
@@ -175,6 +181,64 @@ class BusinessHours
     public static function overlaps(CarbonInterface $s1, CarbonInterface $e1, CarbonInterface $s2, CarbonInterface $e2): bool
     {
         return AvailabilityService::overlaps($s1, $e1, $s2, $e2);
+    }
+
+    /**
+     * Citas no canceladas y bloqueos del barbero ordenados por inicio.
+     * Se leen una vez por cálculo, tanto para la agenda como para la fila.
+     *
+     * @return list<array{0: Carbon, 1: Carbon}>
+     */
+    public function occupiedRanges(User $barber, string $date, ?int $ignoreAppointmentId = null): array
+    {
+        $day = Carbon::parse($date)->startOfDay();
+        $ranges = [];
+        foreach ($barber->unavailabilitiesOn($date) as $block) {
+            if ($block->isAllDay()) {
+                return [[$day, $day->copy()->addDay()]];
+            }
+            $ranges[] = [$this->at($day, $block->start_time), $this->at($day, $block->end_time)];
+        }
+        $ranges = array_merge($ranges, $this->busyRanges($barber->id, $date, $ignoreAppointmentId));
+        usort($ranges, fn ($a, $b) => $a[0] <=> $b[0]);
+
+        return $ranges;
+    }
+
+    /** Primer inicio que permite trabajar sin interrumpir un servicio durante un bloqueo. */
+    public function nextFreeStart(Carbon $from, int $minutes, array $ranges): Carbon
+    {
+        $start = $from->copy();
+        foreach ($ranges as [$busyStart, $busyEnd]) {
+            if ($start->copy()->addMinutes($minutes)->lte($busyStart)) {
+                break;
+            }
+            if ($start->lt($busyEnd)) {
+                $start = $busyEnd->copy();
+            }
+        }
+
+        return $start;
+    }
+
+    /**
+     * Inicio y fin de las citas vigentes del barbero ese día. Si ya fue atendida, el fin es el
+     * momento real persistido; si sigue abierta, se usa la duración prevista del servicio.
+     *
+     * @return list<array{0: Carbon, 1: Carbon}>
+     */
+    private function busyRanges(int $barberId, string $date, ?int $ignoreAppointmentId): array
+    {
+        return Appointment::query()
+            ->with(['service', 'completionEvent'])
+            ->where('barber_id', $barberId)
+            ->whereDate('appointment_date', $date)
+            ->where('status', '!=', 'cancelada')
+            ->when($ignoreAppointmentId, fn ($query) => $query->whereKeyNot($ignoreAppointmentId))
+            ->orderBy('appointment_time')
+            ->get()
+            ->map(fn (Appointment $appointment) => [$appointment->startsAt(), $appointment->occupiedUntil()])
+            ->all();
     }
 
     private function at(CarbonInterface $day, string $time): Carbon

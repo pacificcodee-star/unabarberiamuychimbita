@@ -47,6 +47,14 @@ class AvailabilityService
      */
     public function slots(User $barber, string $date, ?int $minutes = null, ?int $ignoreAppointmentId = null): array
     {
+        $minutes = max(1, $minutes ?? $this->hours->defaultMinutes());
+
+        return $this->slotsByDuration($barber, $date, [$minutes], $ignoreAppointmentId)[$minutes] ?? [];
+    }
+
+    /** La consulta general del bot lee la agenda una vez por día para todas las duraciones. */
+    public function slotsByDuration(User $barber, string $date, array $durations, ?int $ignoreAppointmentId = null): array
+    {
         if ($date === '' || ! $barber->active || $barber->attention_mode !== 'citas') {
             return [];
         }
@@ -54,21 +62,32 @@ class AvailabilityService
         $day = Carbon::parse($date)->startOfDay();
         $date = $day->toDateString();
         $window = $this->hours->window($day);
-        if ($day->lt(today()) || $window === null || $barber->isUnavailableOnDate($date)) {
+        if ($day->lt(today()) || $window === null) {
             return [];
         }
 
-        $minutes = max(1, $minutes ?? $this->hours->defaultMinutes());
-        $busy = $this->busyRanges($barber->id, $date, $ignoreAppointmentId);
-        $latestStart = $window['closing']->copy()->subMinutes($minutes);
+        $busy = $this->busyRanges($barber, $date, $ignoreAppointmentId);
+        $result = [];
         $now = now();
+        foreach (array_unique($durations) as $minutes) {
+            $result[$minutes] = $this->daySlots($window, $busy, max(1, (int) $minutes), $now);
+        }
 
+        return $result;
+    }
+
+    private function daySlots(array $window, array $busy, int $minutes, Carbon $now): array
+    {
+        $latestStart = $window['closing']->copy()->subMinutes($minutes);
         $candidates = [];
         for ($slot = $window['opening']->copy(); $slot->lte($latestStart); $slot->addMinutes($this->hours->slotStepMinutes())) {
             $candidates[$slot->format('H:i')] = $slot->copy();
         }
         // Aprovecha el hueco exacto que queda al terminar cada cita, bloqueo o turno.
         foreach ($busy as [, $end]) {
+            // Las horas se comunican en minutos. Un turno que acaba a las
+            // 10:40:23 no permite reservar las 10:40.
+            $end = $end->copy()->ceilMinute();
             if ($end->gte($window['opening']) && $end->lte($latestStart)) {
                 $candidates[$end->format('H:i')] = $end->copy();
             }
@@ -81,10 +100,23 @@ class AvailabilityService
             if ($start->lt($now) || $this->overlapsAny($start, $end, $busy)) {
                 continue;
             }
-            if ($barber->isUnavailableBetween($date, $start->format('H:i'), $end->format('H:i'))) {
-                continue;
-            }
             $slots[] = $this->slotData($start, $end);
+        }
+
+        // El hueco ya empezó, pero la siguiente hora de la grilla puede llegar tarde.
+        if ($now->gte($window['opening']) && $now->lte($latestStart)) {
+            $first = $now->copy()->ceilMinute();
+            $end = $first->copy()->addMinutes($minutes);
+            $limit = $window['closing'];
+            foreach ($busy as [$from, $to]) {
+                if ($from->gte($first) && $from->lt($limit)) {
+                    $limit = $from;
+                }
+            }
+            if ($end->lte($limit) && ! $this->overlapsAny($first, $end, $busy)
+                && ($slots === [] || $slots[0]['start'] >= $limit->format('H:i'))) {
+                array_unshift($slots, $this->slotData($first, $end));
+            }
         }
 
         return $slots;
@@ -133,11 +165,8 @@ class AvailabilityService
             return 'El servicio terminaría a las '.TurnSchedule::timeLabel($end).', después del cierre ('
                 .TurnSchedule::timeLabel($window['closing']).'). Elige una hora más temprana.';
         }
-        if ($this->overlapsAny($start, $end, $this->busyRanges($barber->id, $day->toDateString(), $ignoreAppointmentId))) {
+        if ($this->overlapsAny($start, $end, $this->busyRanges($barber, $day->toDateString(), $ignoreAppointmentId))) {
             return $takenMessage;
-        }
-        if ($barber->isUnavailableBetween($day->toDateString(), $start->format('H:i'), $end->format('H:i'))) {
-            return 'El barbero no está disponible durante ese horario. Elige otra hora.';
         }
 
         return null;
@@ -190,29 +219,15 @@ class AvailabilityService
     }
 
     /**
-     * Inicio y fin de todo lo que ocupa al barbero ese día: citas no canceladas (con el fin real
-     * si ya fue atendida) y turnos abiertos de la fila.
+     * Citas, bloqueos semanales o puntuales y turnos de la misma agenda.
      *
      * @return list<array{0: Carbon, 1: Carbon}>
      */
-    private function busyRanges(int $barberId, string $date, ?int $ignoreAppointmentId): array
+    private function busyRanges(User $barber, string $date, ?int $ignoreAppointmentId): array
     {
-        $appointments = Appointment::query()
-            ->with(['service', 'completionEvent'])
-            ->where('barber_id', $barberId)
-            ->whereDate('appointment_date', $date)
-            ->where('status', '!=', 'cancelada')
-            ->when($ignoreAppointmentId, fn ($query) => $query->whereKeyNot($ignoreAppointmentId))
-            ->orderBy('appointment_time')
-            ->get()
-            ->map(function (Appointment $appointment) use ($date) {
-                $start = $this->at(Carbon::parse($date), substr((string) $appointment->appointment_time, 0, 5));
+        $fixed = $this->hours->occupiedRanges($barber, $date, $ignoreAppointmentId);
 
-                return [$start, $appointment->occupiedUntil()];
-            })
-            ->all();
-
-        return array_merge($appointments, $this->turns->occupiedRanges($barberId, $date));
+        return array_merge($fixed, $this->turns->occupiedRanges($barber->id, $date, $fixed));
     }
 
     private function at(CarbonInterface $day, string $time): Carbon

@@ -12,6 +12,7 @@ use App\Models\Turn;
 use App\Models\User;
 use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
+use App\Services\AvailabilityService;
 use App\Services\BusinessHours;
 use App\Services\ClientBookingActions;
 use App\Services\ClientNotifier;
@@ -1264,6 +1265,14 @@ class WhatsappBotService
 
         $barbers = $this->barbersForMode($service->id, $mode);
 
+        if ($mode === 'turno' && $barbers->isNotEmpty()) {
+            $hours = app(BusinessHours::class);
+            $barbers = $barbers->filter(fn (User $barber) => $hours->turnFit($barber, $service)['ok'])->values();
+            if ($barbers->isEmpty() || ($preferredBarberId && ! $barbers->contains('id', $preferredBarberId))) {
+                return $this->bookingServiceText('Hoy ya no hay espacio para *'.$service->name.'* por turno con esa selección. Elige otro servicio o vuelve al menú.', $mode, $preferredBarberId);
+            }
+        }
+
         if ($barbers->isEmpty()) {
             $lead = 'Para *'.$service->name.'* no tenemos barberos que atiendan '
                 .($mode === 'turno' ? 'por turno' : 'con cita').'. Elige otro servicio o vuelve al menú.';
@@ -1557,41 +1566,29 @@ class WhatsappBotService
         return $this->bookingConfirmText($flow['data']);
     }
 
-    /**
-     * "Cualquier barbero": solo quienes atienden por turno, ordenados por la fila más corta
-     * y, en empate, por la hora estimada en que quedarían libres.
-     */
+    /** Comparar la espera real del mismo servicio, incluyendo la fila y las pausas de cada profesional. */
     private function quickestTurnBarber(Collection $barbers, ?int $serviceId = null): ?User
     {
-        $first = $barbers
-            ->filter(function (User $barber) use ($serviceId) {
-                if ($barber->attention_mode !== 'llegada') {
-                    return false;
-                }
+        $hours = app(BusinessHours::class);
+        $service = $serviceId ? Service::active()->find($serviceId) : null;
+        if ($serviceId && ! $service) {
+            return null;
+        }
+        $now = now();
+        $best = null;
+        $earliestEnd = null;
+        foreach ($barbers as $barber) {
+            if (! $barber->active || $barber->attention_mode !== 'llegada' || ($service && ! $barber->offersService($service->id))) {
+                continue;
+            }
+            $fit = $hours->turnFit($barber, $service, $now);
+            if ($fit['ok'] && (! $earliestEnd || $fit['ends_at']->lt($earliestEnd))) {
+                $earliestEnd = $fit['ends_at'];
+                $best = $barber;
+            }
+        }
 
-                return ! $serviceId || app(BusinessHours::class)->turnFit($barber, $serviceId)['ok'];
-            })
-            ->map(function (User $barber) {
-                $waiting = Turn::query()
-                    ->where('barber_id', $barber->id)
-                    ->whereDate('turn_date', now()->toDateString())
-                    ->whereIn('status', TurnQueueService::OPEN)
-                    ->count();
-
-                $estimates = $this->queue->estimates((int) $barber->id);
-                $last = $estimates === [] ? null : end($estimates);
-
-                return [
-                    'barber' => $barber,
-                    'waiting' => $waiting,
-                    'ready_at' => $last ? $last['end_at']->getTimestamp() : now()->getTimestamp(),
-                ];
-            })
-            ->sortBy([['waiting', 'asc'], ['ready_at', 'asc']])
-            ->values()
-            ->first();
-
-        return $first['barber'] ?? null;
+        return $best;
     }
 
     private function confirmTurnBooking(WhatsAppConversation $conversation, array $flow): ?string
@@ -1645,13 +1642,18 @@ class WhatsappBotService
         $name = trim((string) ($data['client_name'] ?? ''))
             ?: (trim((string) $conversation->client_name) ?: 'Cliente WhatsApp');
 
-        $turn = $this->turns->createFor($barber, [
-            'service_id' => $service->id,
-            'client_name' => $name,
-            'client_phone' => '+'.$contact['phone'],
-            'history_whatsapp_phone' => $contact['history_phone'],
-            'whatsapp_consent' => ! $contact['manual'],
-        ], notify: false, advanceQueue: false);
+        try {
+            $turn = $this->turns->createFor($barber, [
+                'service_id' => $service->id,
+                'client_name' => $name,
+                'client_phone' => '+'.$contact['phone'],
+                'history_whatsapp_phone' => $contact['history_phone'],
+                'whatsapp_consent' => ! $contact['manual'],
+            ], notify: false, advanceQueue: false);
+        } catch (ValidationException $exception) {
+            // La fila o el horario pudo cambiar entre la consulta y el bloqueo de la fila.
+            return $this->turnUnavailable($conversation, $exception->getMessage());
+        }
 
         $done = ['kind' => 'turn', 'turn_id' => $turn->id];
         $this->saveFlow($conversation->botIdentity(), ['step' => 'done', 'data' => $done, 'history' => []]);
@@ -2106,35 +2108,52 @@ class WhatsappBotService
 
     private function availabilityText(): string
     {
-        $barbers = User::barbers()->where('active', true)->orderBy('name')->get();
-
+        $barbers = User::barbers()->where('active', true)->with('offeredServices')->orderBy('name')->get();
         if ($barbers->isEmpty()) {
             return '⚠️ Estamos actualizando nuestro equipo de trabajo. Escríbenos en un rato y con gusto te ayudamos.';
         }
 
-        $lines = $barbers->map(function (User $barber) {
-            if ($barber->attention_mode === 'llegada') {
-                $waiting = Turn::query()
-                    ->where('barber_id', $barber->id)
-                    ->whereDate('turn_date', now()->toDateString())
-                    ->whereIn('status', TurnQueueService::OPEN)
-                    ->count();
-
-                return '• *'.$barber->name.'* — '.($waiting > 0 ? $waiting.' en fila hoy' : 'fila libre hoy');
+        $services = Service::active()->orderBy('name')->get();
+        $hours = app(BusinessHours::class);
+        $availability = app(AvailabilityService::class);
+        $now = now();
+        $lines = $barbers->map(function (User $barber) use ($services, $hours, $availability, $now) {
+            $groups = $services->filter(fn (Service $service) => $barber->offersService($service->id))
+                ->groupBy(fn (Service $service) => $hours->serviceMinutes($service))->sortKeys();
+            $heading = '💈 *'.$barber->name.'*';
+            if ($groups->isEmpty()) {
+                return $heading.' — sin servicios disponibles.';
             }
 
-            $next = null;
-            for ($offset = 0; $offset < 8 && $next === null; $offset++) {
-                $day = now()->addDays($offset);
-                $slots = Appointment::availableTimes($barber, $day->toDateString());
-
-                if ($slots !== []) {
-                    $next = $this->dateOptionLabel($day->toDateString()).' a las '.$this->slotLabel($slots[0]);
+            $next = [];
+            $turn = $barber->attention_mode === 'llegada';
+            if ($turn) {
+                foreach ($groups as $minutes => $group) {
+                    $fit = $hours->turnFit($barber, $group->first(), $now);
+                    if ($fit['ok']) {
+                        $start = $fit['ends_at']->copy()->subMinutes($minutes);
+                        $next[$minutes] = 'llegada estimada hoy a las '.$this->slotLabel($start->format('H:i'));
+                    }
+                }
+            } else {
+                $pending = $groups->keys()->all();
+                for ($offset = 0; $offset < 8 && $pending !== []; $offset++) {
+                    $date = $now->copy()->addDays($offset)->toDateString();
+                    foreach ($availability->slotsByDuration($barber, $date, $pending) as $minutes => $slots) {
+                        if ($slots !== []) {
+                            $next[$minutes] = $this->dateOptionLabel($date).' · '.$slots[0]['label'];
+                        }
+                    }
+                    $pending = array_diff($pending, array_keys($next));
                 }
             }
 
-            return '• *'.$barber->name.'* — '.($next ? 'próximo cupo: '.$next : 'sin cupos esta semana');
-        })->implode("\n");
+            $empty = $turn ? 'sin turno disponible ahora' : 'sin cupos en los próximos 8 días';
+            $options = $groups->map(fn ($group, $minutes) =>
+                '• '.$group->pluck('name')->implode(', ').' ('.$minutes.' min) — '.($next[$minutes] ?? $empty));
+
+            return $heading.($turn ? ' · Turnos' : ' · Citas')."\n".$options->implode("\n");
+        })->implode("\n\n");
 
         return '📊 *Disponibilidad actual:*'."\n\n".$lines;
     }

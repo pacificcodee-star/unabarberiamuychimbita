@@ -19,29 +19,29 @@ class TurnService
     /** $notify = false cuando el bot ya responde en el chat (evita mensajes duplicados). */
     public function createFor(User $barber, array $data, bool $notify = true, bool $advanceQueue = true): Turn
     {
-        abort_unless(
-            $barber->role === 'barbero' && $barber->attention_mode === 'llegada' && $barber->active,
-            422,
-            'El barbero seleccionado no atiende por orden de llegada.'
-        );
-
         $turnDate = Carbon::parse($data['turn_date'] ?? now()->toDateString())->startOfDay();
 
         // Si el servidor estuvo apagado a medianoche, el primer turno del día también cierra la jornada anterior.
         $this->queue->closePreviousDays();
 
         $turn = DB::transaction(function () use ($barber, $data, $turnDate) {
-            User::whereKey($barber->id)->lockForUpdate()->first();
+            // Releer la modalidad, el catálogo y la fila tras adquirir el bloqueo.
+            $barber = User::barbers()->whereKey($barber->id)->lockForUpdate()->first();
+            if (! $barber || ! $barber->active || $barber->attention_mode !== 'llegada') {
+                throw ValidationException::withMessages(['barber_id' => 'El barbero seleccionado no atiende por orden de llegada.']);
+            }
+            if (! $turnDate->isToday()) {
+                throw ValidationException::withMessages(['turn_date' => 'Los turnos por orden de llegada solo se pueden pedir para hoy.']);
+            }
             $date = $turnDate->toDateString();
+            $service = isset($data['service_id']) ? Service::active()->find($data['service_id']) : null;
+            if (isset($data['service_id']) && (! $service || ! $barber->offersService($service->id))) {
+                throw ValidationException::withMessages(['service_id' => 'Este servicio ya no está disponible con el barbero seleccionado.']);
+            }
 
-            // Solo se piden turnos para hoy dentro del horario del día (leído de la base de datos) y
-            // siempre que, con la fila actual, el servicio alcance a terminar a más tardar al cierre.
-            // Se revisa con la fila del barbero bloqueada: dos solicitudes a la vez no se cuelan.
-            if ($turnDate->isToday()) {
-                $fit = app(BusinessHours::class)->turnFit($barber, isset($data['service_id']) ? (int) $data['service_id'] : null);
-                if (! $fit['ok']) {
-                    throw ValidationException::withMessages(['barber_id' => $fit['message']]);
-                }
+            $fit = app(BusinessHours::class)->turnFit($barber, $service);
+            if (! $fit['ok']) {
+                throw ValidationException::withMessages(['barber_id' => $fit['message']]);
             }
 
             // Contador por fecha: la numeración reinicia sola cada día y no se repite aunque lleguen
@@ -64,7 +64,7 @@ class TurnService
             return Turn::create([
                 'barber_id' => $barber->id,
                 'service_id' => $data['service_id'] ?? null,
-                'service_price' => isset($data['service_id']) ? Service::whereKey($data['service_id'])->value('price') : null,
+                'service_price' => $service?->price,
                 'client_name' => $data['client_name'],
                 'client_phone' => $data['client_phone'] ?? null,
                 'history_whatsapp_phone' => $data['history_whatsapp_phone'] ?? null,
@@ -90,13 +90,9 @@ class TurnService
             return $turn;
         }
 
-        if ($turnDate->isToday()) {
-            $this->queue->advance($barber->id);
-            $this->queue->remindUpcoming(null, $barber->id);
-            app(ClientNotifier::class)->flush();
-        } else {
-            app(ClientNotifier::class)->flush();
-        }
+        $this->queue->advance($barber->id);
+        $this->queue->remindUpcoming(null, $barber->id);
+        app(ClientNotifier::class)->flush();
 
         return $turn->refresh();
     }

@@ -133,16 +133,13 @@ class User extends Authenticatable
         return $this->unavailabilitiesOn($date)->contains(fn (BarberUnavailability $u) => $u->blocksRange($date, $start, $end));
     }
 
-    /** @var array<string, \Illuminate\Support\Collection> Bloqueos por día ya consultados (evita una consulta por cada franja). */
-    private array $unavailabilityCache = [];
-
-    private function unavailabilitiesOn(string $date)
+    /** Bloqueos vigentes para una consulta de agenda, incluso si se reutiliza el modelo. */
+    public function unavailabilitiesOn(string $date): \Illuminate\Support\Collection
     {
         $day = \Illuminate\Support\Carbon::parse($date);
-        $key = $day->toDateString();
 
-        return $this->unavailabilityCache[$key] ??= $this->unavailabilities()
-            ->where(fn ($query) => $query->whereDate('date', $key)->orWhere('weekday', $day->dayOfWeekIso))
+        return $this->unavailabilities()
+            ->where(fn ($query) => $query->whereDate('date', $day->toDateString())->orWhere('weekday', $day->dayOfWeekIso))
             ->get();
     }
 
