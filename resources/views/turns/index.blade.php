@@ -137,7 +137,10 @@
                     @endphp
                     <tr id="turn-{{ $turn->id }}" class="{{ request('attendance') == $turn->id ? 'is-attendance-target' : '' }}">
                         <td><span class="agenda-time">#{{ $turn->turn_number }}</span></td>
-                        <td class="text-nowrap">{{ $turn->created_at->format('h:i A') }}</td>
+                        <td class="text-nowrap">
+                            {{ ($turnTimes[$turn->id]['time'] ?? $turn->created_at)->format('h:i A') }}
+                            <div class="small text-muted">{{ $turnTimes[$turn->id]['label'] ?? 'Registro' }}</div>
+                        </td>
                         <td>
                             <div class="fw-semibold">{{ $turn->client_name }}</div>
                             <div class="small text-muted">{{ $turn->client_phone ?: 'Sin teléfono' }}</div>
