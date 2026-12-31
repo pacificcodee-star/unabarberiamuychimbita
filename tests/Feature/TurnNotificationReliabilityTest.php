@@ -149,6 +149,38 @@ class TurnNotificationReliabilityTest extends TestCase
         Sleep::assertSlept(fn ($duration) => $duration->totalSeconds >= 1.0 && $duration->totalSeconds <= 1.2);
     }
 
+    public function test_llamar_siguiente_reintenta_el_aviso_si_el_primer_envio_fallo(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-18 09:00:00'));
+        $this->evolutionResponse = function ($request) {
+            if (str_contains((string) ($request['text'] ?? ''), '¡Llegó tu turno #001!')) {
+                return Http::response('error', 500);
+            }
+
+            return Http::response(['key' => ['id' => 'OK']]);
+        };
+
+        $turn = app(TurnService::class)->createFor($this->barber, [
+            'client_name' => 'Cliente Reintento',
+            'client_phone' => '300 123 4567',
+            'service_id' => $this->service->id,
+        ], notify: false);
+
+        $this->assertSame('llamado', $turn->fresh()->status);
+        $notice = $this->row($turn, 'turn_called');
+        $this->assertNotNull($notice);
+        $this->assertSame(ClientNotification::PENDING, $notice->status);
+
+        $this->evolutionResponse = fn () => Http::response(['key' => ['id' => 'OK']]);
+        $this->actingAs($this->admin)->post(route('turns.call-next'), [
+            'barber_id' => $this->barber->id,
+        ])->assertSessionHas('success');
+
+        $this->assertSame(ClientNotification::SENT, $notice->fresh()->status);
+        $this->assertCount(1, $this->whatsappSentContaining('¡Llegó tu turno #001!', '573001234567'));
+        $this->assertSame('llamado', $turn->fresh()->status);
+    }
+
     public function test_el_turno_15_recibe_su_hora_estimada_y_es_llamado_con_10_minutos_cuando_termina_el_14(): void
     {
         // Historial previo del día para que el siguiente turno sea el #015.
