@@ -56,7 +56,28 @@ class TurnController extends Controller
             : collect([$user]);
         $services = Service::active()->orderBy('name')->get();
 
-        return view('turns.index', compact('turns', 'barbers', 'services', 'date', 'counts'));
+        // El bot informa la hora estimada de llegada/atención, no la hora en que se creó el registro.
+        // El panel debe usar exactamente la misma estimación de la fila para evitar mostrar dos horas distintas.
+        $turnTimes = [];
+        $queue = app(TurnQueueService::class);
+        foreach ($turns->groupBy('barber_id') as $barberId => $barberTurns) {
+            $estimates = $date === now()->toDateString() ? $queue->estimates((int) $barberId) : [];
+            foreach ($barberTurns as $turn) {
+                [$time, $label] = match ($turn->status) {
+                    'esperando' => [
+                        $estimates[$turn->id]['start_at'] ?? $turn->created_at,
+                        isset($estimates[$turn->id]) ? 'Estimación' : 'Registro',
+                    ],
+                    'llamado' => [$queue->expectedStart($turn), 'Hora límite de llegada'],
+                    'atendiendo' => [$turn->started_at ?? $turn->called_at ?? $turn->created_at, 'Inicio real'],
+                    'atendido' => [$turn->started_at ?? $turn->called_at ?? $turn->created_at, 'Inicio real'],
+                    default => [$turn->created_at, 'Registro'],
+                };
+                $turnTimes[$turn->id] = ['time' => $time, 'label' => $label];
+            }
+        }
+
+        return view('turns.index', compact('turns', 'barbers', 'services', 'date', 'counts', 'turnTimes'));
     }
 
     public function store(Request $request, TurnService $turnService)
