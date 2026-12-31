@@ -243,11 +243,16 @@ class ReminderSafeguard
             return $notification->status === ClientNotification::SENT
                 && ! str_starts_with((string) $notification->last_error, 'Incluido en el mensaje');
         });
-        $lastSuccessfulId = (int) ($realSent->max('id') ?? 0);
-        $sentBases = $realSent->mapWithKeys(fn (ClientNotification $n) => [$this->baseKey($n) => true]);
+        // Un envío exitoso por push no significa que WhatsApp haya entregado el llamado (y viceversa).
+        // La recuperación se evalúa por canal para no ocultar fallos de WhatsApp detrás de un push exitoso.
+        $lastSuccessfulByChannel = $realSent->groupBy('channel')
+            ->map(fn ($channelRows) => (int) $channelRows->max('id'));
+        $sentChannels = $realSent->mapWithKeys(fn (ClientNotification $n) => [
+            $this->baseKey($n).':'.$n->channel => true,
+        ]);
 
         $groups = $rows
-            ->filter(function (ClientNotification $notification) use ($lastSuccessfulId, $sentBases) {
+            ->filter(function (ClientNotification $notification) use ($lastSuccessfulByChannel, $sentChannels) {
                 if (! in_array($notification->status, [ClientNotification::FAILED, ClientNotification::EXPIRED], true)) {
                     return false;
                 }
@@ -256,8 +261,11 @@ class ReminderSafeguard
                     return false;
                 }
 
+                $lastSuccessfulId = (int) ($lastSuccessfulByChannel[$notification->channel] ?? 0);
+                $channelKey = $this->baseKey($notification).':'.$notification->channel;
+
                 return $notification->id > $lastSuccessfulId
-                    && ! isset($sentBases[$this->baseKey($notification)]);
+                    && ! isset($sentChannels[$channelKey]);
             })
             ->groupBy(fn (ClientNotification $notification) => $this->baseKey($notification));
 
