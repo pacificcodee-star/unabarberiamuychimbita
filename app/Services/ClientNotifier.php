@@ -120,6 +120,65 @@ class ClientNotifier
         );
     }
 
+    /**
+     * Reintenta el aviso de llamado cuando el turno ya está en estado "llamado" pero WhatsApp no
+     * confirmó el envío anterior. No repite mensajes que ya figuran como enviados y respeta
+     * teléfono, baja explícita y contactos manuales no verificados.
+     *
+     * @return array{ok:bool,message:string}
+     */
+    public function retryTurnCalled(Turn $turn): array
+    {
+        $turn->loadMissing(['barber', 'service']);
+
+        if ($reason = $this->whatsAppBlockReason($turn)) {
+            return ['ok' => false, 'message' => 'No se puede enviar el llamado por WhatsApp: '.$reason];
+        }
+
+        if (! $this->whatsApp->isConfigured()) {
+            return ['ok' => false, 'message' => 'WhatsApp no está configurado o no responde. Revisa la conexión de Evolution API.'];
+        }
+
+        $notification = $turn->clientNotifications()
+            ->where('type', 'turn_called')
+            ->where('channel', 'whatsapp')
+            ->latest('id')
+            ->first();
+
+        if (! $notification) {
+            $this->turnCalled($turn, false);
+            $this->flush();
+            $notification = $turn->clientNotifications()
+                ->where('type', 'turn_called')
+                ->where('channel', 'whatsapp')
+                ->latest('id')
+                ->first();
+        } elseif ($notification->status === ClientNotification::SENT) {
+            return ['ok' => false, 'message' => 'El turno #'.$turn->turn_number.' ya fue llamado y el aviso figura como enviado. Verifica la llegada del cliente.'];
+        } elseif ($notification->status === ClientNotification::SENDING) {
+            return ['ok' => false, 'message' => 'El aviso del turno #'.$turn->turn_number.' todavía está en proceso de envío.'];
+        } else {
+            $notification->update([
+                'status' => ClientNotification::PENDING,
+                'scheduled_for' => now(),
+                'expires_at' => now()->addMinutes((int) config('notificaciones.ttl_minutes.turn_called', 15)),
+                'attempts' => 0,
+                'last_error' => null,
+                'sent_at' => null,
+            ]);
+            $this->queued[] = $notification->id;
+            $this->flush();
+        }
+
+        $notification?->refresh();
+
+        if ($notification?->status === ClientNotification::SENT) {
+            return ['ok' => true, 'message' => 'Se envió el llamado de nuevo al cliente del turno #'.$turn->turn_number.'.'];
+        }
+
+        return ['ok' => false, 'message' => 'WhatsApp no confirmó el envío del llamado del turno #'.$turn->turn_number.'. El aviso quedó pendiente para reintento automático.'];
+    }
+
     /** Aviso 15 minutos antes del inicio estimado del turno (se recalcula si la fila se mueve). */
     public function turnStartingSoon(Turn $turn, Carbon $startAt, int $minutesBefore): void
     {
