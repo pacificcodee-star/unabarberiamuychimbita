@@ -228,7 +228,7 @@ class AttendanceAutomationTest extends TestCase
         $this->assertSame('cancelada', $cita->fresh()->status);
     }
 
-    public function test_turno_sin_confirmar_15_minutos_despues_del_recordatorio_se_anula_y_se_avisa(): void
+    public function test_turno_en_espera_no_se_anula_por_no_responder_recordatorio(): void
     {
         $deTurno = User::factory()->create(['role' => 'barbero', 'attention_mode' => 'llegada', 'active' => true]);
         $turnos = app(TurnService::class);
@@ -240,9 +240,9 @@ class AttendanceAutomationTest extends TestCase
 
         $this->automatizar();
 
-        $this->assertSame('cancelado', $turno->fresh()->status);
-        $this->assertTrue(ClientNotification::where('notifiable_id', $turno->id)
-            ->where('type', 'turn_cancelled')->where('dedupe_key', 'like', '%sin-confirmar%')->exists());
+        $this->assertSame('esperando', $turno->fresh()->status);
+        $this->assertFalse(ClientNotification::where('notifiable_id', $turno->id)
+            ->where('type', 'turn_cancelled')->exists());
     }
 
     public function test_turno_confirmado_no_se_anula(): void
