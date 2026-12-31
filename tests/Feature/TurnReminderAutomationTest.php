@@ -165,7 +165,7 @@ class TurnReminderAutomationTest extends TestCase
         $messages = $this->sentTextsContaining('Tu hora estimada de llegada es a las 10:50 a. m.', $phone);
         $this->assertCount(1, $messages);
         $this->assertStringContainsString('Te recomendamos acercarte a la barbería', $messages[0]);
-        $this->assertStringContainsString('¡Te esperamos!', $messages[0]);
+        $this->assertStringContainsString('¡Te esperamos para renovar tu estilo!', $messages[0]);
 
         $this->travelTo(Carbon::parse('2026-11-18 10:35:00'));
         $this->artisan('barberia:tick')->assertSuccessful();
@@ -258,7 +258,7 @@ class TurnReminderAutomationTest extends TestCase
         $this->assertSame('llamado', $second->fresh()->status);
         $oldReminder->refresh();
         $this->assertSame(ClientNotification::CANCELLED, $oldReminder->status);
-        $this->assertCount(1, $this->sentTextsContaining('¡Llegó tu turno #002!', $phone));
+        $this->assertCount(1, $this->sentTextsContaining('¡Llegó tu turno!', $phone));
 
         $this->travelTo(Carbon::parse('2026-11-18 10:37:00'));
         $this->artisan('barberia:tick')->assertSuccessful();

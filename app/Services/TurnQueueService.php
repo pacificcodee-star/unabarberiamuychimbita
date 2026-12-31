@@ -438,13 +438,13 @@ class TurnQueueService
         if ($events !== []) {
             $estimates = $this->estimates($barberId);
             $url = route('turns.index', [], false);
-            foreach ($events as [$kind, $turn, $afterPrevious]) {
+            foreach ($events as [$kind, $turn]) {
                 if ($kind === 'finished') {
                     // Al cliente: gracias por la visita. Al equipo: el turno se cerró solo al cumplirse su tiempo.
                     $this->notifier->serviceThanks($turn);
                     StaffNotification::record('turn_finished', "Turno #{$turn->turn_number} finalizado automáticamente", "{$turn->client_name}: llegada verificada y tiempo del servicio cumplido".($turn->sale_id ? '. Se registró el ingreso.' : '.'), $url, $barberId);
                 } elseif ($kind === 'called') {
-                    $this->notifier->turnCalled($turn, $afterPrevious);
+                    $this->notifier->turnCalled($turn);
                     if ($automatic) {
                         StaffNotification::record('turn_called', "Turno #{$turn->turn_number} llamado: {$turn->client_name}", 'Se le avisó que puede pasar. Tiene '.$this->graceMinutes().' minutos para llegar.', $url, $barberId);
                     }

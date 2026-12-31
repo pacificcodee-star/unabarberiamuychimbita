@@ -79,7 +79,7 @@ class TurnOperationalWhatsAppTest extends TestCase
         $called = $turn->clientNotifications()->where('type', 'turn_called')->where('channel', 'whatsapp')->first();
         $this->assertNotNull($called);
         $this->assertSame(ClientNotification::SENT, $called->status);
-        $this->assertCount(1, $this->whatsappTextsContaining('¡Llegó tu turno #001!', '573001234567'));
+        $this->assertCount(1, $this->whatsappTextsContaining('¡Llegó tu turno!', '573001234567'));
     }
 
     public function test_turno_creado_en_el_panel_sin_autorizacion_avisa_registro_una_sola_vez(): void
@@ -121,7 +121,7 @@ class TurnOperationalWhatsAppTest extends TestCase
         $called = $turn->clientNotifications()->where('type', 'turn_called')->where('channel', 'whatsapp')->first();
         $this->assertNotNull($called);
         $this->assertSame(ClientNotification::SENT, $called->status);
-        $this->assertCount(1, $this->whatsappTextsContaining('¡Llegó tu turno #001!', '573001234567'));
+        $this->assertCount(1, $this->whatsappTextsContaining('¡Llegó tu turno!', '573001234567'));
     }
 
     public function test_el_recordatorio_de_turno_sin_autorizacion_se_envia_y_no_cancela_el_turno(): void

@@ -172,7 +172,7 @@ class ArrivalNotificationsTest extends TestCase
         $this->assertCount(1, $noticeTexts);
         $this->assertStringContainsString('Hola, Andrés. ¡Tenemos buenas noticias!', $noticeTexts[0]);
         $this->assertStringContainsString('Tu hora estimada de llegada es a las 10:50 a. m.', $noticeTexts[0]);
-        $this->assertStringContainsString('¡Te esperamos!', $noticeTexts[0]);
+        $this->assertStringContainsString('¡Te esperamos para renovar tu estilo!', $noticeTexts[0]);
 
         $this->travelTo(Carbon::parse('2026-11-18 10:34:00'));
         $this->artisan('barberia:tick');
@@ -187,7 +187,7 @@ class ArrivalNotificationsTest extends TestCase
         $this->assertCount(1, $reminderTexts);
         $this->assertStringContainsString('¡Hola, Andrés!', $reminderTexts[0]);
         $this->assertStringContainsString('Puedes comenzar a acercarte', $reminderTexts[0]);
-        $this->assertStringContainsString('¡Te esperamos!', $reminderTexts[0]);
+        $this->assertStringContainsString('¡Te esperamos para renovar tu estilo!', $reminderTexts[0]);
     }
 
     // Prueba D: turno cancelado → avisos pendientes anulados y nada enviado después.
@@ -472,7 +472,7 @@ class ArrivalNotificationsTest extends TestCase
             ->filter(fn (string $text) => str_contains($text, 'Eres el siguiente en ser atendido'))
             ->values();
         $this->assertCount(1, $nexts);
-        $this->assertStringContainsString('Hora aproximada: 11:05 a. m.', $nexts[0]);
+        $this->assertStringContainsString('*Hora aproximada:* 11:05 a. m.', $nexts[0]);
 
         $this->travelTo(Carbon::parse('2026-11-18 10:25:00'));
         $this->actingAs($this->admin)->patchJson(route('turns.attendance', $second), ['decision' => 'presente'])->assertOk();

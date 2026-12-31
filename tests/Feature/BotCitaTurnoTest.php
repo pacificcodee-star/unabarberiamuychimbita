@@ -907,7 +907,7 @@ class BotCitaTurnoTest extends TestCase
             'notifiable_id' => $turn->id, 'type' => 'turn_called', 'channel' => 'whatsapp', 'status' => ClientNotification::SENT,
         ]);
         Http::assertSent(fn ($request) => $request['number'] === '573001234567'
-            && str_contains((string) $request['text'], '¡Llegó tu turno #002!'));
+            && str_contains((string) $request['text'], '¡Llegó tu turno!'));
     }
 
     public function test_el_bot_puede_consultar_en_el_mismo_numero_un_turno_hecho_en_la_web(): void
@@ -956,7 +956,7 @@ class BotCitaTurnoTest extends TestCase
         $messages = Http::recorded()->slice($before)->map(fn ($pair) => (string) $pair[0]['text'])->values();
         $this->assertStringContainsString('👤 Cliente: *Ana Gomez*', $messages[0]);
         $this->assertStringNotContainsString('http', $messages[0]);
-        $this->assertStringContainsString('¡Llegó tu turno #001!', $messages[1]);
+        $this->assertStringContainsString('¡Llegó tu turno!', $messages[1]);
     }
 
     public function test_turno_no_se_guarda_si_el_horario_vence_antes_de_confirmar(): void

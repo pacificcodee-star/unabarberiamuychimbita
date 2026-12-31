@@ -73,7 +73,6 @@ class ClientNotifier
 
     public function turnNext(Turn $turn, ?Carbon $estimatedArrival = null): void
     {
-        $when = $estimatedArrival ? ' Hora aproximada: '.$this->time($estimatedArrival) : '';
         $stamp = $estimatedArrival ? $estimatedArrival->format('YmdHi') : '';
 
         // Si la hora estimada cambia, el aviso anterior pendiente se anula para no enviar una hora vieja.
@@ -88,34 +87,53 @@ class ClientNotifier
                 ->update(['status' => ClientNotification::CANCELLED, 'updated_at' => now()]);
         }
 
+        $body = '💈 *¡Prepárate! Eres el siguiente* 🔔'."\n\n"
+            .'Ya casi es tu turno. Ve alistando todo para venir a la barbería.'."\n\n"
+            .'🎟️ *Turno:* '.$this->number($turn)."\n"
+            .($turn->barber ? '💇‍♂️ *Barbero:* '.$turn->barber->name."\n" : '')
+            .($turn->service ? '✂️ *Servicio:* '.$turn->service->name."\n" : '')
+            .'🟢 *Estado:* Eres el siguiente en ser atendido'."\n"
+            .($estimatedArrival ? '🕒 *Hora aproximada:* '.$this->time($estimatedArrival)."\n" : '')
+            ."\n".'📍 Mantente atento a tu WhatsApp: te avisaremos cuando llegue tu turno.'."\n\n"
+            .'🔥 ¡Te esperamos para renovar tu estilo!'."\n\n"
+            .'💈 *'.$this->brand().'*';
+
         $this->queue(
             $turn,
             'turn_next',
             '¡Prepárate! Eres el siguiente',
-            '¡Prepárate! Tu turno '.$this->number($turn).$this->withBarberAndService($turn).' está próximo. Eres el siguiente en ser atendido.'.$when,
+            $body,
             ttlMinutes: (int) config('notificaciones.ttl_minutes.turn_next', 30),
             stamp: $stamp,
         );
     }
 
-    public function turnCalled(Turn $turn, bool $afterPreviousClient = true): void
+    public function turnCalled(Turn $turn): void
     {
         $barber = $turn->barber?->name ?: 'El barbero';
         $grace = (int) config('notificaciones.turn_grace_minutes', 10);
-        $reason = $afterPreviousClient ? "{$barber} ha terminado con el cliente anterior." : "{$barber} está disponible.";
         $deadline = ($turn->called_at ? $turn->called_at->copy() : now())->addMinutes($grace);
-        $deadlineText = $grace > 0
-            ? " Tienes {$grace} minutos para llegar (hasta las ".$this->time($deadline).")."
-            : '';
 
         // El turno ya fue llamado: los avisos previos pendientes ya no aplican (el llamado los reemplaza).
         $this->cancelPending($turn, array_merge(self::ARRIVAL_TYPES, ['turn_reminder', 'turn_next']));
+
+        $body = '💈 *¡Llegó tu turno!* 🔔'."\n\n"
+            .'Ya estamos listos para atenderte.'."\n\n"
+            .'🎟️ *Turno:* '.$this->number($turn)."\n"
+            .'💇‍♂️ *Barbero:* '.$barber."\n"
+            .'🟢 *Estado:* Listo para atenderte'."\n"
+            .($grace > 0
+                ? '⏳ *Tiempo para llegar:* '.$grace.' minutos'."\n".'🕒 *Hora límite:* '.$this->time($deadline)."\n"
+                : '')
+            ."\n".'📍 Ya puedes acercarte a nuestra barbería para recibir tu servicio.'."\n\n"
+            .'🔥 ¡Te esperamos para renovar tu estilo!'."\n\n"
+            .'💈 *'.$this->brand().'*';
 
         $this->queue(
             $turn,
             'turn_called',
             '¡Llegó tu turno '.$this->number($turn).'!',
-            "¡Llegó tu turno ".$this->number($turn)."! {$reason} Ya puedes acercarte para recibir tu servicio.".$deadlineText,
+            $body,
             ttlMinutes: (int) config('notificaciones.ttl_minutes.turn_called', 15),
         );
     }
@@ -146,7 +164,7 @@ class ClientNotifier
             ->first();
 
         if (! $notification) {
-            $this->turnCalled($turn, false);
+            $this->turnCalled($turn);
             $this->flush();
             $notification = $turn->clientNotifications()
                 ->where('type', 'turn_called')
@@ -250,13 +268,19 @@ class ClientNotifier
         $greeting = $name !== '' ? ', '.$name : '';
         $brand = $this->brand();
 
-        $noticeBody = 'Hola'.$greeting.'. ¡Tenemos buenas noticias! Tu turno en '.$brand.' se está acercando.'."\n\n"
-            .'Tu hora estimada de llegada es a las '.$this->time($arrivalAt)."\n\n"
-            .'Te recomendamos acercarte a la barbería para que podamos atenderte oportunamente.'."\n\n"
-            .'¡Te esperamos!';
-        $reminderBody = '¡Hola'.$greeting.'! Te recordamos que faltan '.$reminderMinutes.' minutos para tu hora recomendada de llegada a '.$brand.'.'."\n\n"
-            .'Tu turno está próximo. Puedes comenzar a acercarte para que estés listo cuando llegue el momento de atenderte.'."\n\n"
-            .'¡Te esperamos!';
+        $noticeBody = '💈 *¡Tu turno se acerca!* 🔔'."\n\n"
+            .'Hola'.$greeting.'. ¡Tenemos buenas noticias! Tu turno en '.$brand.' se está acercando.'."\n\n"
+            .'🎟️ *Turno:* '.$this->number($turn)."\n"
+            .'🕒 Tu hora estimada de llegada es a las '.$this->time($arrivalAt)."\n\n"
+            .'📍 Te recomendamos acercarte a la barbería para que podamos atenderte oportunamente.'."\n\n"
+            .'🔥 ¡Te esperamos para renovar tu estilo!'."\n\n"
+            .'💈 *'.$brand.'*';
+        $reminderBody = '💈 *¡Recordatorio de tu turno!* ⏰'."\n\n"
+            .'¡Hola'.$greeting.'! Te recordamos que faltan '.$reminderMinutes.' minutos para tu hora recomendada de llegada a '.$brand.'.'."\n\n"
+            .'🎟️ *Turno:* '.$this->number($turn)."\n\n"
+            .'📍 Puedes comenzar a acercarte para que estés listo cuando llegue el momento de atenderte.'."\n\n"
+            .'🔥 ¡Te esperamos para renovar tu estilo!'."\n\n"
+            .'💈 *'.$brand.'*';
 
         if ($this->validPhone($turn->client_phone) === '') {
             $this->recordSkippedArrival($turn, $now, $noticeBody, $reminderBody);
@@ -1182,16 +1206,6 @@ class ClientNotifier
     private function number(Turn $turn): string
     {
         return '#'.str_pad((string) $turn->turn_number, 3, '0', STR_PAD_LEFT);
-    }
-
-    private function withBarberAndService(Turn $turn): string
-    {
-        $text = $turn->barber?->name ? ' con '.$turn->barber->name : '';
-        if ($turn->service?->name) {
-            $text .= ' ('.$turn->service->name.')';
-        }
-
-        return $text;
     }
 
     private function appointmentWhen(Appointment $appointment, bool $lower = false): string

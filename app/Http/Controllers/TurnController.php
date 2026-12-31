@@ -217,7 +217,7 @@ class TurnController extends Controller
             } elseif ($turn->status === 'atendido') {
                 $notifier->serviceThanks($turn);
             } elseif ($previousStatus === 'esperando' && in_array($turn->status, ['llamado', 'atendiendo'], true)) {
-                $notifier->turnCalled($turn, false);
+                $notifier->turnCalled($turn);
             }
         }
         if ($turn->turn_date->isToday()) {
