@@ -5,7 +5,6 @@ namespace App\Services;
 use App\Models\Appointment;
 use App\Models\ClientNotification;
 use App\Models\StaffNotification;
-use App\Models\Turn;
 use App\Support\AttendanceConfirmation;
 use App\Support\ReservationStatusHistory;
 use Illuminate\Support\Facades\DB;
@@ -14,7 +13,8 @@ use Illuminate\Support\Facades\DB;
  * Reglas automáticas de asistencia (corre cada minuto con barberia:tick):
  *
  *  1. Recordatorio enviado por WhatsApp y el cliente NO confirmó en 15 minutos
- *     → la cita o el turno se cancela y se le avisa por WhatsApp.
+ *     → la cita se cancela y se le avisa por WhatsApp. Los turnos por llegada no se anulan
+ *       por falta de respuesta a un recordatorio: se cancelan solo con la acción "No llegó".
  *  2. Al llegar la hora de un servicio abierto → se pide al administrador verificar la llegada.
  *  3. Cita con llegada verificada → al cumplirse la duración real queda "atendida", se registra
  *     el ingreso y se le envía el mensaje de gracias. Los turnos se cierran en TurnQueueService.
@@ -57,7 +57,7 @@ class AttendanceAutomation
         $reminders = ClientNotification::query()
             ->where('channel', 'whatsapp')
             ->where('status', ClientNotification::SENT)
-            ->whereIn('type', array_merge(ClientNotifier::REMINDER_TYPES, ['turn_reminder']))
+            ->whereIn('type', ClientNotifier::REMINDER_TYPES)
             ->whereNotNull('sent_at')
             ->where('sent_at', '<=', $limit)
             ->where('sent_at', '>=', now()->subDay())
@@ -66,13 +66,8 @@ class AttendanceAutomation
             ->unique(fn ($n) => $n->notifiable_type.':'.$n->notifiable_id);
 
         foreach ($reminders as $reminder) {
-            if ($reminder->type === 'turn_reminder') {
-                $turn = Turn::with(['barber', 'service'])->find($reminder->notifiable_id);
-                $count += $turn && $this->cancelTurn($turn) ? 1 : 0;
-            } else {
-                $appointment = Appointment::with(['barber', 'service'])->find($reminder->notifiable_id);
-                $count += $appointment && $this->cancelAppointment($appointment) ? 1 : 0;
-            }
+            $appointment = Appointment::with(['barber', 'service'])->find($reminder->notifiable_id);
+            $count += $appointment && $this->cancelAppointment($appointment) ? 1 : 0;
         }
 
         return $count;
@@ -107,48 +102,6 @@ class AttendanceAutomation
             route('appointments.index', ['date' => $appointment->appointment_date?->toDateString()], false),
             $appointment->barber_id,
         );
-
-        return true;
-    }
-
-    private function cancelTurn(Turn $turn): bool
-    {
-        // Los recordatorios operativos de un turno sin autorización de avisos son informativos:
-        // la falta de respuesta no cancela automáticamente el turno.
-        if (! $turn->whatsapp_consent) {
-            return false;
-        }
-
-        if (! in_array($turn->status, ['esperando', 'llamado'], true)
-            || AttendanceConfirmation::confirmed($turn)
-            || $turn->attendance_status !== null
-            || ! $turn->turn_date?->isSameDay(now())
-            || ($turn->status === 'llamado' && $this->queue->expectedStart($turn)->lte(now()))) {
-            return false;
-        }
-
-        $updated = Turn::query()
-            ->whereKey($turn->id)
-            ->whereIn('status', ['esperando', 'llamado'])
-            ->update(['status' => 'cancelado', 'finished_at' => now(), 'updated_at' => now()]);
-
-        if (! $updated) {
-            return false;
-        }
-
-        $turn->refresh();
-        $this->notifier->cancelledWithoutConfirmation($turn, $this->confirmMinutes());
-
-        StaffNotification::record(
-            'client_cancelled',
-            'Turno #'.$turn->turn_number.' anulado: el cliente no confirmó',
-            ($turn->client_name ?: $turn->client_phone).'. No respondió el recordatorio en '.$this->confirmMinutes().' minutos.',
-            route('turns.index', [], false),
-            $turn->barber_id,
-        );
-
-        // La fila se reorganiza para que pase el siguiente.
-        $this->queue->advance((int) $turn->barber_id);
 
         return true;
     }
