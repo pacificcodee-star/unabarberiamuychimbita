@@ -120,7 +120,7 @@
                 <thead>
                 <tr>
                     <th>Turno</th>
-                    <th>Hora</th>
+                    <th>Hora de atención</th>
                     <th>Cliente</th>
                     <th>Servicio</th>
                     <th>Barbero</th>
@@ -132,15 +132,24 @@
                 @forelse($turns as $turn)
                     @php
                         $verification = app(\App\Services\AttendanceVerificationService::class);
+                        $turnQueue = app(\App\Services\TurnQueueService::class);
                         $canVerify = auth()->user()->isAdmin() && $verification->canVerify($turn);
                         $dueAt = $turn->status === 'llamado' ? $verification->dueAt($turn) : null;
+                        // Mostrar la misma hora estimada de atención que WhatsApp mientras el turno espera.
+                        // Cuando ya fue llamado o empezó el servicio, mostrar la hora correspondiente a ese estado.
+                        $displayTime = match ($turn->status) {
+                            'esperando' => $turnQueue->estimatedArrivalAt($turn) ?? $turn->created_at,
+                            'llamado' => $turnQueue->expectedStart($turn),
+                            'atendiendo', 'atendido' => $turn->started_at ?? $turn->called_at ?? $turn->created_at,
+                            default => $turn->created_at,
+                        };
                     @endphp
                     <tr id="turn-{{ $turn->id }}" class="{{ request('attendance') == $turn->id ? 'is-attendance-target' : '' }}">
                         <td><span class="agenda-time">#{{ $turn->turn_number }}</span></td>
                         <td class="text-nowrap">
                             {{ ($turnTimes[$turn->id]['time'] ?? $turn->created_at)->format('h:i A') }}
                             <div class="small text-muted">{{ $turnTimes[$turn->id]['label'] ?? 'Registro' }}</div>
-                            <div class="small text-muted">Registro: {{ $turn->created_at->format('h:i A') }}</div>
+                            <div class="small text-muted">Registro: {{ $displayTime->format('h:i A') }}</div>
                         </td>
                         <td>
                             <div class="fw-semibold">{{ $turn->client_name }}</div>
