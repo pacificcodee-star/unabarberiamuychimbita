@@ -66,9 +66,9 @@ class TurnController extends Controller
                 [$time, $label] = match ($turn->status) {
                     'esperando' => [
                         $estimates[$turn->id]['start_at'] ?? $turn->created_at,
-                        isset($estimates[$turn->id]) ? 'Estimación' : 'Registro',
+                        isset($estimates[$turn->id]) ? 'Hora aproximada' : 'Registro',
                     ],
-                    'llamado' => [$queue->expectedStart($turn), 'Hora límite de llegada'],
+                    'llamado' => [$queue->expectedStart($turn), 'Hora aproximada'],
                     'atendiendo' => [$turn->started_at ?? $turn->called_at ?? $turn->created_at, 'Inicio real'],
                     'atendido' => [$turn->started_at ?? $turn->called_at ?? $turn->created_at, 'Inicio real'],
                     default => [$turn->created_at, 'Registro'],
