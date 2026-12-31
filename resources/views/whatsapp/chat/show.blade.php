@@ -595,7 +595,7 @@
             function metaHtml(m) {
                 const out = m.direction === 'out';
                 const [tickClass, tickIcon] = ticks[m.status_key] || ticks.sent;
-                return '<span class="ios-meta">' + esc(m.time || m.created_at) +
+                return '<span class="ios-meta">' + (out && m.sender_name ? esc(m.sender_name) + ' · ' : '') + esc(m.time || m.created_at) +
                     (out ? ' <span class="ios-ticks ' + tickClass + '" title="' + esc(m.status) + '" aria-label="' + esc(m.status) + '"><i class="bi ' + tickIcon + '"></i></span>' : '') + '</span>';
             }
 

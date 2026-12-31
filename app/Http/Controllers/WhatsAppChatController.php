@@ -193,7 +193,7 @@ class WhatsAppChatController extends Controller
         ]);
 
         $sentAt = now();
-        $sent = $this->inbox->send($conversation, trim($validated['body']));
+        $sent = $this->inbox->send($conversation, trim($validated['body']), sender: $request->user()->name ?: 'Equipo');
         if ($sent) {
             $conversation->advisorReplied($sentAt);
         }

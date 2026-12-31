@@ -5,7 +5,7 @@ namespace App\Console\Commands;
 use App\Models\Appointment;
 use App\Models\Turn;
 use App\Services\TurnQueueService;
-use App\Services\WhatsAppService;
+use App\Services\WhatsApp\WhatsAppInbox;
 use Illuminate\Console\Command;
 
 class SendServiceReminders extends Command
@@ -14,7 +14,7 @@ class SendServiceReminders extends Command
 
     protected $description = 'Envía recordatorios de WhatsApp antes de terminar citas y turnos';
 
-    public function handle(WhatsAppService $whatsApp, TurnQueueService $queue): int
+    public function handle(WhatsAppInbox $inbox, TurnQueueService $queue): int
     {
         $now = now();
         $sent = 0;
@@ -42,7 +42,7 @@ class SendServiceReminders extends Command
             $barber = $appointment->barber?->name ?: 'tu barbero';
             $horaFin = $end->format('h:i A');
             $msg = "Hola {$appointment->client_name}, te recordamos que tu cita en la barbería con {$barber} está por finalizar (aprox. {$horaFin}). ¡Gracias por tu visita!";
-            if ($whatsApp->sendText($appointment->client_phone, $msg)) {
+            if ($inbox->sendToPhone((string) $appointment->client_phone, $msg, $appointment->client_name)) {
                 $appointment->forceFill(['reminder_sent_at' => $now])->save();
                 $sent++;
             } else {
@@ -74,7 +74,7 @@ class SendServiceReminders extends Command
             $barber = $turn->barber?->name ?: 'tu barbero';
             $horaFin = $end->format('h:i A');
             $msg = "Hola {$turn->client_name}, te recordamos que tu turno en la barbería con {$barber} está por finalizar (aprox. {$horaFin}). ¡Gracias por tu visita!";
-            if ($whatsApp->sendText($turn->client_phone, $msg)) {
+            if ($inbox->sendToPhone((string) $turn->client_phone, $msg, $turn->client_name)) {
                 $turn->forceFill(['reminder_sent_at' => $now])->save();
                 $sent++;
             }

@@ -7,6 +7,7 @@ use App\Models\ClientNotification;
 use App\Models\ConsentRecord;
 use App\Models\SiteSetting;
 use App\Models\Turn;
+use App\Services\WhatsApp\WhatsAppInbox;
 use App\Support\AppointmentMessages;
 use App\Support\AttendanceConfirmation;
 use App\Support\KeycapNumber;
@@ -15,9 +16,7 @@ use App\Support\TurnMessages;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -52,7 +51,7 @@ class ClientNotifier
     /** @var int[] ids guardados en esta petición, pendientes de enviar con flush() */
     private array $queued = [];
 
-    public function __construct(private PushSender $push, private WhatsAppService $whatsApp)
+    public function __construct(private PushSender $push, private WhatsAppService $whatsApp, private WhatsAppInbox $inbox)
     {
     }
 
@@ -1112,13 +1111,16 @@ class ClientNotifier
         }
 
         // Solo la Cloud API de Meta usa plantillas; con Evolution se manda el texto libre.
+        // El envío pasa por la bandeja central: todo aviso queda en el chat del panel con su
+        // id de proveedor y estados de entrega, esté el bot activo o pausado.
         $template = $this->whatsApp->usesTemplates() ? config('services.whatsapp.templates.'.$notification->type) : null;
-        if ($template) {
-            $ok = $this->whatsApp->sendTemplate($subject->client_phone, $template, [$subject->client_name, $notification->body]);
-        } else {
-            $this->paceWhatsApp((string) $subject->client_phone);
-            $ok = $this->whatsApp->sendText($subject->client_phone, $notification->body);
-        }
+        $ok = $this->inbox->sendNotification(
+            (string) $subject->client_phone,
+            (string) $notification->body,
+            $subject->client_name,
+            $template,
+            [$subject->client_name, $notification->body],
+        );
 
         if ($ok) {
             $notification->update(['status' => ClientNotification::SENT, 'sent_at' => now()]);
@@ -1139,30 +1141,6 @@ class ClientNotifier
         $this->registerFailure($notification, 'WhatsApp rechazó el mensaje (revisa storage/logs/laravel.log).');
 
         return false;
-    }
-
-    /**
-     * Deja el mismo espacio mínimo que la bandeja entre mensajes seguidos al mismo número.
-     * Así el llamado no sale pegado a la confirmación y WhatsApp no lo deja esperando/perdido.
-     */
-    private function paceWhatsApp(string $phone): void
-    {
-        $gap = (int) config('services.evolution.send_gap_ms', 1200);
-        $destination = $this->whatsApp->normalizePhone($phone);
-
-        if ($gap <= 0 || $destination === '') {
-            return;
-        }
-
-        $key = 'whatsapp:pace:'.hash('sha256', $destination);
-        $last = (int) Cache::get($key, 0);
-        $now = (int) (microtime(true) * 1000);
-
-        if ($last > 0 && ($wait = $gap - ($now - $last)) > 0) {
-            Sleep::usleep(min($wait, $gap) * 1000);
-        }
-
-        Cache::put($key, (int) (microtime(true) * 1000), now()->addMinutes(5));
     }
 
     private function registerFailure(ClientNotification $notification, ?string $error): void

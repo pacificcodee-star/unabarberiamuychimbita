@@ -343,6 +343,32 @@ class EvolutionClient
             : null;
     }
 
+    /**
+     * Historial que Evolution conserva de un chat (Baileys). Devuelve los registros crudos
+     * (key, message, messageTimestamp, status...) o null si no se pudo consultar.
+     *
+     * @return list<array<string, mixed>>|null
+     */
+    public function findMessages(string $remoteJid, int $limit = 100): ?array
+    {
+        if (! $this->isConfigured() || $remoteJid === '') {
+            return null;
+        }
+
+        $response = $this->request('POST', '/chat/findMessages/'.$this->instance(), [], [
+            'where' => ['key' => ['remoteJid' => $remoteJid]],
+            'limit' => max(1, $limit),
+        ]);
+
+        if (! is_array($response)) {
+            return null;
+        }
+
+        $records = $response['messages']['records'] ?? $response['records'] ?? $response;
+
+        return array_is_list($records) ? $records : null;
+    }
+
     private function sentKey(string $id): string
     {
         return 'whatsapp:sent:'.hash('sha256', $id);

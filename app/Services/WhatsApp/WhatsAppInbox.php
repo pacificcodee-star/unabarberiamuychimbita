@@ -7,8 +7,11 @@ use App\Models\WhatsAppConversation;
 use App\Models\WhatsAppMessage;
 use App\Services\WhatsAppService;
 use App\Support\WhatsAppLid;
+use Carbon\Carbon;
+use Carbon\CarbonInterface;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 
 /**
@@ -193,7 +196,7 @@ class WhatsAppInbox
             'client_name' => filled($data['pushName'] ?? null) ? Str::limit((string) $data['pushName'], 120, '') : $conversation->client_name,
             'unread_count' => $conversation->unread_count + 1,
             'last_message_preview' => Str::limit($preview, 250, ''),
-            'last_message_at' => now(),
+            'last_message_at' => $this->moment($data['messageTimestamp'] ?? null) ?? now(),
         ])->save();
 
         $message = WhatsAppMessage::query()->create([
@@ -206,8 +209,28 @@ class WhatsAppInbox
             'sender_name' => filled($data['pushName'] ?? null) ? Str::limit((string) $data['pushName'], 120, '') : null,
             'raw' => $this->safeRaw($data),
         ]);
+        $this->stamp($message, $this->moment($data['messageTimestamp'] ?? null));
 
         return ['message' => $message, 'notifyTeam' => $isNewBurst];
+    }
+
+    /** Hora real del mensaje según WhatsApp (messageTimestamp); null si no viene o es absurda. */
+    private function moment(mixed $timestamp): ?Carbon
+    {
+        if (! is_numeric($timestamp) || (int) $timestamp <= 0) {
+            return null;
+        }
+        $at = Carbon::createFromTimestamp((int) $timestamp, config('app.timezone'));
+
+        return $at->gt(now()->addSeconds(60)) ? null : $at;
+    }
+
+    /** Deja la fecha y hora reales de envío/ocurrencia, no las del procesamiento. */
+    private function stamp(WhatsAppMessage $message, ?Carbon $at): void
+    {
+        if ($at !== null) {
+            $message->forceFill(['created_at' => $at, 'updated_at' => $at])->save();
+        }
     }
 
     public function notifyIncoming(WhatsAppMessage $message): void
@@ -382,24 +405,31 @@ class WhatsAppInbox
             return;
         }
 
-        $this->recordOutgoing($conversation, $text ?? '['.$type.']', 'sent', $id, $type);
+        $this->recordOutgoing($conversation, $text ?? '['.$type.']', 'sent', $id, $type, $sentAt, 'Equipo (celular)');
         $conversation->advisorReplied($sentAt);
     }
 
-    /** Guarda un mensaje saliente (bot o equipo) ya enviado. */
-    public function recordOutgoing(WhatsAppConversation $conversation, string $body, string $status = 'sent', ?string $providerId = null, string $type = 'text'): WhatsAppMessage
+    /** Guarda un mensaje saliente (bot o equipo) ya enviado. Un mismo id del proveedor no se duplica. */
+    public function recordOutgoing(WhatsAppConversation $conversation, string $body, string $status = 'sent', ?string $providerId = null, string $type = 'text', ?CarbonInterface $at = null, ?string $sender = null): WhatsAppMessage
     {
+        if ($providerId !== null
+            && ($existing = WhatsAppMessage::query()->where('evolution_id', $providerId)->where('direction', WhatsAppMessage::DIRECTION_OUT)->first())) {
+            return $existing;
+        }
+
         $message = $conversation->messages()->create([
             'direction' => WhatsAppMessage::DIRECTION_OUT,
             'type' => $type,
             'body' => Str::limit($body, 5000, '…'),
             'status' => $status,
             'evolution_id' => $providerId,
+            'sender_name' => $sender,
         ]);
+        $this->stamp($message, $at !== null ? Carbon::instance($at) : null);
 
         $conversation->fill([
             'last_message_preview' => Str::limit($body, 250, ''),
-            'last_message_at' => now(),
+            'last_message_at' => $at ?? now(),
         ])->save();
 
         if ($providerId !== null && is_string($update = Cache::pull($this->receiptKey($providerId)))) {
@@ -491,7 +521,7 @@ class WhatsAppInbox
     // ------------------------------------------------------------------------------------------
 
     /** Envía una respuesta y la guarda en la conversación. Devuelve true si Evolution la aceptó. */
-    public function send(WhatsAppConversation $conversation, string $body, bool $useChatAddress = true): bool
+    public function send(WhatsAppConversation $conversation, string $body, bool $useChatAddress = true, ?string $sender = 'Bot automático'): bool
     {
         $phone = $conversation->realPhone();
         $destination = $conversation->replyAddress();
@@ -513,7 +543,7 @@ class WhatsAppInbox
         }
         $id = is_string($receipt['key']['id'] ?? null) ? Str::limit($receipt['key']['id'], 100, '') : null;
         $ok = $receipt !== null;
-        $this->recordOutgoing($conversation, $body, $ok ? 'sent' : 'failed', $id);
+        $this->recordOutgoing($conversation, $body, $ok ? 'sent' : 'failed', $id, sender: $sender);
 
         return $ok;
     }
@@ -537,7 +567,7 @@ class WhatsAppInbox
         $now = (int) (microtime(true) * 1000);
 
         if ($last > 0 && ($wait = $gap - ($now - $last)) > 0) {
-            usleep(min($wait, $gap) * 1000);
+            Sleep::usleep(min($wait, $gap) * 1000);
         }
 
         Cache::put($key, (int) (microtime(true) * 1000), now()->addMinutes(5));
@@ -545,6 +575,16 @@ class WhatsAppInbox
 
     /** Escribe a un número aunque todavía no exista conversación (avisos de agenda, sin que el cliente escriba primero). */
     public function sendToPhone(string $phone, string $body, ?string $name = null): bool
+    {
+        return $this->sendNotification($phone, $body, $name);
+    }
+
+    /**
+     * Envío centralizado de avisos operativos (confirmaciones, recordatorios, llamados, cancelaciones,
+     * reprogramaciones, datos de pago): sale por el canal activo y SIEMPRE queda en el chat del panel,
+     * con el id del proveedor para sus estados de entrega. Funciona con el bot activo o pausado.
+     */
+    public function sendNotification(string $phone, string $body, ?string $name = null, ?string $template = null, array $parameters = []): bool
     {
         $phone = $this->whatsApp->normalizePhone($phone);
 
@@ -561,7 +601,71 @@ class WhatsAppInbox
             $conversation->fill(['client_name' => Str::limit((string) $name, 120, '')])->save();
         }
 
-        return $this->send($conversation, $body, useChatAddress: false);
+        if ($template !== null && $this->whatsApp->usesTemplates()) {
+            $ok = $this->whatsApp->sendTemplate($phone, $template, $parameters);
+            $this->recordOutgoing($conversation, $body, $ok ? 'sent' : 'failed', sender: 'Notificación automática');
+
+            return $ok;
+        }
+
+        return $this->send($conversation, $body, useChatAddress: false, sender: 'Notificación automática');
+    }
+
+    /**
+     * Recupera mensajes históricos que Evolution conserva pero la plataforma no registró
+     * (p. ej. avisos enviados antes de existir el registro centralizado). No dispara el bot
+     * ni marca no leídos: solo completa el hilo con su hora real, sin duplicar.
+     *
+     * @param list<array<string, mixed>> $records
+     */
+    public function backfill(WhatsAppConversation $conversation, array $records): int
+    {
+        $added = 0;
+        foreach ($records as $record) {
+            if (! is_array($record)) {
+                continue;
+            }
+            $key = is_array($record['key'] ?? null) ? $record['key'] : [];
+            $id = isset($key['id']) ? Str::limit((string) $key['id'], 100, '') : '';
+            if ($id === '' || WhatsAppMessage::query()->where('evolution_id', $id)->exists()) {
+                continue;
+            }
+
+            $text = $this->textFrom($record);
+            $type = $this->typeFrom($record, $text);
+            if ($text === null && ! in_array($type, ['audio', 'image', 'video', 'document', 'sticker', 'contact', 'location'], true)) {
+                continue; // reacciones, avisos de protocolo y mensajes vacíos no son historial útil
+            }
+
+            $out = ! empty($key['fromMe']);
+            $at = $this->moment($record['messageTimestamp'] ?? null);
+            $body = $text ?? match ($type) {
+                'audio' => '🎙️ Nota de voz',
+                'image' => '📷 Foto',
+                default => '['.$type.']',
+            };
+
+            $message = $conversation->messages()->create([
+                'direction' => $out ? WhatsAppMessage::DIRECTION_OUT : WhatsAppMessage::DIRECTION_IN,
+                'type' => $type,
+                'body' => Str::limit($body, 5000, '…'),
+                'evolution_id' => $id,
+                'status' => $out ? 'sent' : null,
+                'sender_name' => filled($record['pushName'] ?? null) ? Str::limit((string) $record['pushName'], 120, '') : null,
+                'raw' => $this->safeRaw($record),
+            ]);
+            $this->stamp($message, $at);
+
+            if ($at !== null && ($conversation->last_message_at === null || $at->gte($conversation->last_message_at))) {
+                $conversation->fill([
+                    'last_message_preview' => Str::limit($body, 250, ''),
+                    'last_message_at' => $at,
+                ])->save();
+            }
+            $added++;
+        }
+
+        return $added;
     }
 
     public function evolution(): EvolutionClient

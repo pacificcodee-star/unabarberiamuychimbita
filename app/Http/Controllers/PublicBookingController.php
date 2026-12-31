@@ -14,7 +14,7 @@ use App\Services\BusinessHours;
 use App\Services\ClientNotifier;
 use App\Services\TurnService;
 use App\Services\WhatsApp\BookingMessenger;
-use App\Services\WhatsAppService;
+use App\Services\WhatsApp\WhatsAppInbox;
 use App\Support\ClientServiceAccess;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -102,17 +102,17 @@ class PublicBookingController extends Controller
         ));
     }
 
-    public function storeAppointment(Request $request, WhatsAppService $whatsApp)
+    public function storeAppointment(Request $request, WhatsAppInbox $inbox)
     {
-        return $this->idempotent($request, fn () => $this->createAppointment($request, $whatsApp));
+        return $this->idempotent($request, fn () => $this->createAppointment($request, $inbox));
     }
 
-    public function storeTurn(Request $request, TurnService $turnService, WhatsAppService $whatsApp)
+    public function storeTurn(Request $request, TurnService $turnService, WhatsAppInbox $inbox)
     {
-        return $this->idempotent($request, fn () => $this->createTurn($request, $turnService, $whatsApp));
+        return $this->idempotent($request, fn () => $this->createTurn($request, $turnService, $inbox));
     }
 
-    private function createAppointment(Request $request, WhatsAppService $whatsApp)
+    private function createAppointment(Request $request, WhatsAppInbox $inbox)
     {
         $settings = SiteSetting::currentData();
         // Anti-spam: el campo oculto "website" solo lo llenan los robots. Se simula éxito sin guardar nada.
@@ -190,7 +190,7 @@ class PublicBookingController extends Controller
         $appointment->load(['service', 'barber']);
         ClientServiceAccess::remember($request, $appointment);
         $this->recordConsents($appointment, $whatsappConsent);
-        $this->sendPaymentInfoIfVirtual($whatsApp, $settings, $data['client_phone'], $data['client_name'], $data['payment_method'], 'cita');
+        $this->sendPaymentInfoIfVirtual($inbox, $settings, $data['client_phone'], $data['client_name'], $data['payment_method'], 'cita');
 
         // Confirmación inmediata + recordatorios (1 hora antes, 15 minutos antes y a la hora de la cita).
         $notifier = app(ClientNotifier::class);
@@ -229,7 +229,7 @@ class PublicBookingController extends Controller
         return redirect()->route('my-services.index');
     }
 
-    private function createTurn(Request $request, TurnService $turnService, WhatsAppService $whatsApp)
+    private function createTurn(Request $request, TurnService $turnService, WhatsAppInbox $inbox)
     {
         $settings = SiteSetting::currentData();
         // Anti-spam: el campo oculto "website" solo lo llenan los robots. Se simula éxito sin guardar nada.
@@ -287,7 +287,7 @@ class PublicBookingController extends Controller
         ClientServiceAccess::remember($request, $turn);
         $this->recordConsents($turn, true);
         $turn->load('service');
-        $this->sendPaymentInfoIfVirtual($whatsApp, $settings, $data['client_phone'], $data['client_name'], $data['payment_method'], 'turno');
+        $this->sendPaymentInfoIfVirtual($inbox, $settings, $data['client_phone'], $data['client_name'], $data['payment_method'], 'turno');
 
         StaffNotification::record(
             'turn_new',
@@ -483,7 +483,7 @@ class PublicBookingController extends Controller
         return $moment->format('g:i').' '.($moment->hour >= 12 ? 'p. m.' : 'a. m.');
     }
 
-    private function sendPaymentInfoIfVirtual(WhatsAppService $whatsApp, array $settings, string $phone, string $clientName, string $method, string $tipo): void
+    private function sendPaymentInfoIfVirtual(WhatsAppInbox $inbox, array $settings, string $phone, string $clientName, string $method, string $tipo): void
     {
         $virtualAccounts = [
             'nequi' => $settings['account_nequi'] ?? '',
@@ -502,6 +502,6 @@ class PublicBookingController extends Controller
         } else {
             $msg = "Hola {$clientName}, registraste tu {$tipo} en {$business} con pago por {$label}. Número/cuenta para consignar: {$account}.";
         }
-        $whatsApp->sendText($phone, $msg);
+        $inbox->sendToPhone($phone, $msg, $clientName);
     }
 }
