@@ -140,6 +140,7 @@
                         <td class="text-nowrap">
                             {{ ($turnTimes[$turn->id]['time'] ?? $turn->created_at)->format('h:i A') }}
                             <div class="small text-muted">{{ $turnTimes[$turn->id]['label'] ?? 'Registro' }}</div>
+                            <div class="small text-muted">Registro: {{ $turn->created_at->format('h:i A') }}</div>
                         </td>
                         <td>
                             <div class="fw-semibold">{{ $turn->client_name }}</div>
