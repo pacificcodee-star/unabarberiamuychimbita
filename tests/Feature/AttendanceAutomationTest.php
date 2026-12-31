@@ -18,7 +18,7 @@ use Tests\TestCase;
 
 /**
  * Reglas automáticas de asistencia:
- *  - sin confirmar 15 min después del recordatorio por WhatsApp → se cancela y se avisa;
+ *  - nada se cancela solo por no responder un recordatorio (el equipo decide "No llegó");
  *  - cita confirmada espera verificación de llegada; al terminar desde la llegada real → atendida + gracias;
  *  - cita agendada faltando menos de 15 min → confirmada sola;
  *  - turno finalizado solo → mensaje de gracias.
@@ -91,7 +91,7 @@ class AttendanceAutomationTest extends TestCase
         return app(AttendanceAutomation::class)->run();
     }
 
-    public function test_cita_sin_confirmar_15_minutos_despues_del_recordatorio_se_cancela_y_se_avisa(): void
+    public function test_cita_sin_confirmar_no_se_cancela_sola_tras_el_recordatorio(): void
     {
         $cita = $this->cita('10:30:00');
         $this->recordatorioEnviado($cita, 'appt_reminder_30', 10);
@@ -100,12 +100,13 @@ class AttendanceAutomationTest extends TestCase
         $this->assertSame('pendiente', $cita->fresh()->status); // aún dentro de los 15 minutos
 
         $this->travel(6)->minutes();
-        $this->automatizar();
+        $result = $this->automatizar();
 
-        $this->assertSame('cancelada', $cita->fresh()->status);
-        $this->assertTrue(ClientNotification::where('notifiable_id', $cita->id)
-            ->where('type', 'appt_cancelled')->where('dedupe_key', 'like', '%sin-confirmar%')->exists());
-        $this->assertDatabaseHas('staff_notifications', ['title' => 'Cita cancelada: el cliente no confirmó']);
+        $this->assertSame('pendiente', $cita->fresh()->status);
+        $this->assertSame(0, $result['cancelled']);
+        $this->assertFalse(ClientNotification::where('notifiable_id', $cita->id)
+            ->where('type', 'appt_cancelled')->exists());
+        $this->assertDatabaseMissing('staff_notifications', ['title' => 'Cita cancelada: el cliente no confirmó']);
     }
 
     public function test_cita_confirmada_espera_al_administrador_y_termina_desde_la_llegada_real(): void
@@ -222,13 +223,13 @@ class AttendanceAutomationTest extends TestCase
         $sentNow = ClientNotification::where('notifiable_id', $cita->id)->where('channel', 'whatsapp')->whereNull('last_error')->where('status', ClientNotification::SENT)->pluck('type')->all();
         $this->assertNotContains('appt_reminder_30', $sentNow);
 
-        // Si no confirma, a los 15 minutos se cancela como siempre.
+        // Si no confirma, la cita sigue pendiente: nada se cancela solo.
         $this->travel(16)->minutes();
         $this->automatizar();
-        $this->assertSame('cancelada', $cita->fresh()->status);
+        $this->assertSame('pendiente', $cita->fresh()->status);
     }
 
-    public function test_turno_en_espera_no_se_anula_por_no_responder_recordatorio(): void
+    public function test_turno_sin_confirmar_no_se_anula_solo_tras_el_recordatorio(): void
     {
         $deTurno = User::factory()->create(['role' => 'barbero', 'attention_mode' => 'llegada', 'active' => true]);
         $turnos = app(TurnService::class);
@@ -237,10 +238,12 @@ class AttendanceAutomationTest extends TestCase
             'client_name' => 'Luis Pérez', 'client_phone' => '3009998888', 'whatsapp_consent' => true, 'service_id' => $this->service->id,
         ]);
         $this->recordatorioEnviado($turno, 'turn_reminder', 16);
+        $statusBefore = $turno->fresh()->status;
 
         $this->automatizar();
 
-        $this->assertSame('esperando', $turno->fresh()->status);
+        $this->assertSame($statusBefore, $turno->fresh()->status);
+        $this->assertNotSame('cancelado', $turno->fresh()->status);
         $this->assertFalse(ClientNotification::where('notifiable_id', $turno->id)
             ->where('type', 'turn_cancelled')->exists());
     }

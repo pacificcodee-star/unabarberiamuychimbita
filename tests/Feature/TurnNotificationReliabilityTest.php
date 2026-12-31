@@ -257,7 +257,7 @@ class TurnNotificationReliabilityTest extends TestCase
         $this->assertCount(1, $this->whatsappSentContaining('faltan 15 minutos para tu hora recomendada de llegada', '573001234567'));
     }
 
-    public function test_el_siguiente_solo_recibe_preparate_al_confirmar_la_llegada_anterior_y_luego_el_aviso_de_10_minutos(): void
+    public function test_el_siguiente_recibe_preparate_en_cuanto_hay_un_activo_y_luego_el_aviso_de_10_minutos(): void
     {
         $turns = app(TurnService::class);
 
@@ -275,20 +275,22 @@ class TurnNotificationReliabilityTest extends TestCase
         $this->assertSame('llamado', $first->fresh()->status);
         $this->assertSame('esperando', $second->fresh()->status);
 
-        // Mientras el turno anterior no tenga la llegada confirmada, el siguiente no recibe "¡Prepárate!".
+        // Con un turno activo (llamado), el siguiente ya recibe su único "¡Prepárate!".
+        $preparateInicial = $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567');
+        $this->assertCount(1, $preparateInicial);
+        $this->assertStringContainsString('Hora aproximada: 2:40 p. m.', $preparateInicial[0]);
+
         foreach (['13:51', '13:52', '13:53'] as $time) {
             $this->travelTo(Carbon::parse('2026-11-18 '.$time.':00'));
             $this->artisan('barberia:tick')->assertSuccessful();
         }
-        $this->assertSame([], $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567'));
+        $this->assertCount(1, $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567'));
 
-        // El administrador confirma la llegada del turno anterior: sale un único "¡Prepárate!".
+        // El administrador confirma la llegada del turno anterior: no se repite el "¡Prepárate!".
         $this->travelTo(Carbon::parse('2026-11-18 14:00:00'));
         $this->actingAs($this->admin)->patchJson(route('turns.attendance', $first), ['decision' => 'presente'])->assertOk();
 
-        $preparate = $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567');
-        $this->assertCount(1, $preparate);
-        $this->assertStringContainsString('Hora aproximada: 2:40 p. m.', $preparate[0]);
+        $this->assertCount(1, $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567'));
 
         // Las siguientes pasadas del programador no repiten el mensaje.
         foreach (['14:01', '14:02', '14:03'] as $time) {
@@ -371,8 +373,10 @@ class TurnNotificationReliabilityTest extends TestCase
         $this->assertStringContainsString('Tienes 10 minutos para llegar', $llamadoWeb[0]);
         $this->assertStringContainsString('hasta las 2:10 p. m.', $llamadoWeb[0]);
 
-        // El bot no recibe "eres el siguiente" hasta que el administrador confirma la llegada del web.
-        $this->assertSame([], $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567'));
+        // Al terminar antes el servicio anterior, el bot recibe su "eres el siguiente" recalculado.
+        $siguienteTrasFin = $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567');
+        $this->assertCount(1, $siguienteTrasFin);
+        $this->assertStringContainsString('Hora aproximada: 2:50 p. m.', $siguienteTrasFin[0]);
 
         $avisoBot = $this->row($bot->fresh(), ClientNotifier::ARRIVAL_NOTICE);
         $this->assertSame('14:20', $avisoBot->scheduled_for->format('H:i'));
@@ -558,9 +562,11 @@ class TurnNotificationReliabilityTest extends TestCase
         $confirmacion = $this->whatsappSentContaining('quedó registrado correctamente', '573001234567');
         $this->assertCount(1, $confirmacion);
         $this->assertStringContainsString('🕒 Hora aproximada: 2:50 p. m.', $confirmacion[0]);
-        $this->assertSame([], $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567'));
+        $preparatePanel = $this->whatsappSentContaining('Eres el siguiente en ser atendido', '573001234567');
+        $this->assertCount(1, $preparatePanel);
+        $this->assertStringContainsString('Hora aproximada: 2:50 p. m.', $preparatePanel[0]);
 
-        // Al confirmar la llegada del #001, el #002 recibe su único "eres el siguiente".
+        // Al confirmar la llegada del #001 no se repite el "eres el siguiente".
         $this->travelTo(Carbon::parse('2026-11-18 14:10:00'));
         $this->actingAs($this->admin)->patchJson(route('turns.attendance', $first), ['decision' => 'presente'])->assertOk();
 

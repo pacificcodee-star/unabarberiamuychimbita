@@ -44,7 +44,7 @@ class ProcessQueueAndNotifications extends Command
         $closedDays = $step('cierre_dias_anteriores', fn () => $queue->closePreviousDays(), 0);
         $step('fila', fn () => $queue->advanceAll());
         $step('recordatorios_turnos', fn () => $queue->remindUpcoming());
-        // Sin confirmar antes del inicio → cancelar; al iniciar → pedir verificación; con llegada verificada y servicio terminado → atendida.
+        // Al iniciar → pedir verificación; con llegada verificada y servicio terminado → atendida. Nada se cancela solo.
         $result = $step('asistencia', fn () => $attendance->run(), ['cancelled' => 0, 'attended' => 0, 'prompted' => 0]);
         $step('encuestas', fn () => app(\App\Services\Surveys\SurveyService::class)->tick());
         $sent = $step('avisos', fn () => $notifier->processDue(), 0);
@@ -54,7 +54,7 @@ class ProcessQueueAndNotifications extends Command
         // Latido: /salud avisa si la tarea dejó de correr (scheduler o worker caído).
         Cache::put('salud:tick', now()->toIso8601String(), now()->addDay());
 
-        $this->info('Fila revisada. Turnos cerrados de días anteriores: '.$closedDays.'. Canceladas sin confirmar: '.$result['cancelled'].'. Verificaciones solicitadas: '.$result['prompted'].'. Citas finalizadas: '.$result['attended'].'. Avisos enviados: '.$sent.'. Alertas de aviso: '.$alerts);
+        $this->info('Fila revisada. Turnos cerrados de días anteriores: '.$closedDays.'. Verificaciones solicitadas: '.$result['prompted'].'. Citas finalizadas: '.$result['attended'].'. Avisos enviados: '.$sent.'. Alertas de aviso: '.$alerts);
 
         return $failed ? self::FAILURE : self::SUCCESS;
     }

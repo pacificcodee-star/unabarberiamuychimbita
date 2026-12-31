@@ -358,11 +358,12 @@ class WhatsappNaturalLanguageTest extends TestCase
         $this->assertDatabaseCount('appointments', 0);
     }
 
-    public function test_la_ia_no_puede_afirmar_que_hay_una_reserva_aun_fuera_del_flujo(): void
+    public function test_un_mensaje_general_ajeno_al_menu_no_llama_ia_y_responde_el_menu(): void
     {
         $this->prepararAgenda();
         $reply = $this->escribir('¿Qué me recomiendas para el cabello graso?');
-        Http::assertSent(fn ($request) => str_contains($request->url(), 'ai.test'));
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'ai.test'));
+        $this->assertStringContainsString('1️⃣', $reply);
         $this->assertStringNotContainsString('confirmada', $reply);
         $this->assertDatabaseCount('appointments', 0);
     }

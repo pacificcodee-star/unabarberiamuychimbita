@@ -369,22 +369,6 @@ class WhatsappBotService
 
                 return $this->render($conversation, $flow);
             }
-            if (! in_array($step, ['menu', 'chat_open', 'style_reply'], true)) {
-                return $this->invalidOption($conversation, $flow);
-            }
-
-            $natural = $this->naturalReply($conversation, $text, $currentMessageId);
-            if ($natural !== null) {
-                if (in_array($step, ['menu', 'done', 'book_done', 'cancel_done'], true)) {
-                    $this->saveFlow($conversation->botIdentity(), [
-                        'step' => 'chat_open',
-                        'data' => [],
-                        'history' => [['step' => 'menu', 'data' => []]],
-                    ]);
-                }
-
-                return $natural;
-            }
 
             return $this->invalidOption($conversation, $flow);
         }
@@ -761,19 +745,6 @@ class WhatsappBotService
         $intent = $this->freeTextIntent($conversation, $text);
         if ($intent !== null) {
             return $intent;
-        }
-
-        $natural = $this->naturalReply($conversation, $text, $currentMessageId);
-        if ($natural !== null) {
-            // La respuesta natural suele terminar invitando a agendar: si el cliente dice "sí",
-            // el siguiente mensaje inicia la reserva en vez de volver al menú.
-            $this->saveFlow($conversation->botIdentity(), [
-                'step' => 'chat_open',
-                'data' => [],
-                'history' => [['step' => 'menu', 'data' => []]],
-            ]);
-
-            return $natural;
         }
 
         return $this->mainMenu($conversation);
@@ -3431,16 +3402,10 @@ class WhatsappBotService
         $step = (string) ($flow['step'] ?? '');
         $inBooking = $flow !== null && ! in_array($step, ['menu', 'done', 'book_done', 'cancel_done', 'style_reply'], true);
 
-        $reply = ! $inBooking && $message->hasStoredImage()
-            ? app(Concierge::class)->replyToImage($conversation, $message, $inBooking)
-            : null;
-
-        if ($reply === null || trim($reply) === '') {
-            $reply = $inBooking
-                ? '¡Qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer con un diseño muy similar, con las observaciones de tu preferencia. ✂️ Seguimos con tu reserva cuando quieras.'
-                : '¡Uy, qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer con un diseño muy similar, con las observaciones de tu preferencia. ✂️'."\n\n"
-                    .'¿Te gustaría agendarlo? Escríbeme *sí* y lo dejamos listo. 😉';
-        }
+        $reply = $inBooking
+            ? '¡Qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer con un diseño muy similar, con las observaciones de tu preferencia. ✂️ Seguimos con tu reserva cuando quieras.'
+            : '¡Uy, qué buen estilo! 😍 Sí claro, ese estilo de corte sí lo podemos hacer con un diseño muy similar, con las observaciones de tu preferencia. ✂️'."\n\n"
+                .'¿Te gustaría agendarlo? Escríbeme *sí* y lo dejamos listo. 😉';
 
         if (! $inBooking) {
             $this->saveFlow($conversation->botIdentity(), [
@@ -3451,18 +3416,6 @@ class WhatsappBotService
         }
 
         return $reply;
-    }
-
-    /** Respuesta conversacional para mensajes que no siguen el menú; null si no hay IA configurada. */
-    private function naturalReply(WhatsAppConversation $conversation, string $text, ?int $beforeId = null): ?string
-    {
-        $t = BotLanguage::normalize($text);
-        if (BotLanguage::hasRequestedTime($text) || BotLanguage::calendarDay($text) !== null
-            || $this->containsExact($t, ['hoy', 'manana', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes', 'sabado', 'domingo', 'ok', 'si', 'confirmado'])) {
-            return null;
-        }
-
-        return app(Concierge::class)->reply($conversation, $text, $beforeId);
     }
 
     private function audioNotUnderstood(): string

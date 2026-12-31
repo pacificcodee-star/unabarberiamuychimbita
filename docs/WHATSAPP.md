@@ -180,30 +180,29 @@ TRANSCRIPTION_LANGUAGE=es
 
 ---
 
-## 3.2 Fotos y conversación natural
+## 3.2 Fotos y respuestas del bot
 
 - Una foto entrante (con o sin leyenda) se guarda como `type=image`, con la leyenda en `body`.
 - `ProcessWhatsAppMessage → WhatsAppImage` descarga la foto desde Evolution, la guarda en el disco
   privado (`storage/app/private/whatsapp/image/...`) y la muestra en el hilo del panel con una
   ruta autenticada (`whatsapp.chat.image`, solo para personal logueado de esa conversación).
-- Si hay IA configurada (`WHATSAPP_AI_API_KEY`), un modelo de visión describe la foto y esa
-  descripción queda en `media_context` como contexto interno (nunca se muestra en el chat).
-- El bot responde a la foto de forma natural: si es un estilo de corte, confirma que sí se puede
-  hacer con las observaciones del cliente y lo invita a agendar. Si el cliente responde que sí,
-  el bot inicia la reserva (`style_reply` → `book_name`). Sin IA, usa un texto humano ya preparado.
-- Para mensajes que no coinciden con el menú (preguntas generales, dudas de cuidado, charla),
-  el bot conserva primero sus acciones deterministas (agendar, cancelar, precios, horarios…) y,
-  si no reconoce la intención, pide una respuesta natural a `Concierge` usando solo los datos
-  reales del negocio y el historial reciente. Nunca inventa disponibilidad ni ejecuta reservas.
-- La IA es opcional y compatible con OpenAI (`/chat/completions`):
+- Si hay IA de visión configurada (`WHATSAPP_AI_API_KEY`), un modelo de visión describe la foto y esa
+  descripción queda en `media_context` como contexto interno (nunca se muestra en el chat). La IA
+  nunca redacta respuestas para el cliente.
+- El bot responde a la foto siempre con un texto fijo del equipo: si es un estilo de corte, confirma
+  que sí se puede hacer con las observaciones del cliente y lo invita a agendar. Si el cliente
+  responde que sí, el bot inicia la reserva (`style_reply` → `book_name`).
+- Para mensajes que no coinciden con el menú (charla, felicitaciones, preguntas generales), el bot
+  conserva primero sus acciones deterministas (agendar, cancelar, precios, horarios…); si no
+  reconoce la intención, responde el menú principal (o pide una opción válida si hay un paso abierto).
+  No hay respuestas de IA en texto libre.
+- La IA de visión es opcional y compatible con OpenAI (`/chat/completions`):
 
 ```env
 WHATSAPP_AI_PROVIDER=groq
 WHATSAPP_AI_API_KEY=              # opcional; misma llave gratuita de console.groq.com/keys
 WHATSAPP_AI_BASE_URL=https://api.groq.com/openai/v1
-WHATSAPP_AI_MODEL=openai/gpt-oss-20b
 WHATSAPP_AI_VISION_MODEL=qwen/qwen3.8-27b
-WHATSAPP_AI_HISTORY=8
 ```
 
 - Si falta la llave, el proveedor falla o el modelo no está disponible, el bot no se cae:

@@ -151,7 +151,8 @@ class TurnOperationalWhatsAppTest extends TestCase
         $this->assertCount(1, $this->whatsappTextsContaining('¿Deseas conservar tu turno?', '573001234567'));
 
         $this->travelTo(Carbon::parse('2026-11-18 11:22:00'));
-        $this->assertSame(0, app(AttendanceAutomation::class)->cancelUnconfirmed());
+        $result = app(AttendanceAutomation::class)->run();
+        $this->assertSame(0, $result['cancelled']);
         $this->assertSame('esperando', $turn->fresh()->status);
     }
 }

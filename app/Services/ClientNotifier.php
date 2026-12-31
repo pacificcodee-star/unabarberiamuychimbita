@@ -481,35 +481,6 @@ class ClientNotifier
         );
     }
 
-    /** La cita o el turno se canceló solo porque el cliente no confirmó a tiempo tras el recordatorio. */
-    public function cancelledWithoutConfirmation(Appointment|Turn $subject, int $minutes): void
-    {
-        $this->cancelPending($subject);
-        $isTurn = $subject instanceof Turn;
-        $name = $this->firstName($subject->client_name);
-        $url = SiteUrl::root();
-
-        $detail = $isTurn
-            ? 'tu turno '.$this->number($subject)
-            : 'tu cita '.$this->appointmentWhen($subject, lower: true);
-
-        $body = 'Hola'.($name !== '' ? ', '.$name : '').'.'."\n\n"
-            .'Como no recibimos tu confirmación en los '.$minutes.' minutos siguientes al recordatorio, '
-            .$detail.' fue *cancelad'.($isTurn ? 'o' : 'a').'* para darle el espacio a otro cliente.'."\n\n"
-            .'Si aún quieres atenderte, puedes '.($isTurn ? 'tomar un turno nuevo' : 'agendar otra cita').' aquí: '.$url."\n"
-            .'o escribiéndonos por este chat.'."\n\n"
-            .$this->brand();
-
-        $this->queue(
-            $subject,
-            $isTurn ? 'turn_cancelled' : 'appt_cancelled',
-            ($isTurn ? 'Turno' : 'Cita').' cancelad'.($isTurn ? 'o' : 'a').' por falta de confirmación',
-            $body,
-            ttlMinutes: (int) config('notificaciones.ttl_minutes.change', 120),
-            stamp: 'sin-confirmar',
-        );
-    }
-
     /** Confirmación de cancelación de turno, la pida el cliente o la barbería. */
     public function turnCancelled(Turn $turn): void
     {

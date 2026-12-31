@@ -91,7 +91,7 @@ return [
         'model' => env('WHATSAPP_AI_MODEL', 'openai/gpt-oss-20b'),
         'vision_model' => env('WHATSAPP_AI_VISION_MODEL', 'qwen/qwen3.8-27b'),
         'timeout' => (int) env('WHATSAPP_AI_TIMEOUT', 20),
-        // Cuántos mensajes recientes del hilo se le pasan al modelo como contexto.
+        // La IA solo se usa para describir fotos como contexto interno; no redacta respuestas.
         'history' => (int) env('WHATSAPP_AI_HISTORY', 8),
     ],
 

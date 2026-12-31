@@ -455,6 +455,7 @@ class ArrivalNotificationsTest extends TestCase
         $this->assertStringContainsString('🕒 Hora aproximada: 11:50 a. m.', $confirmacion[0]);
 
         // El servicio de 60 min termina realmente a los 15 min.
+        $beforeFinish = count(Http::recorded());
         $this->travelTo(Carbon::parse('2026-11-18 10:15:00'));
         $this->actingAs($this->admin)->patch(route('turns.status', $first), [
             'status' => 'atendido',
@@ -465,16 +466,23 @@ class ArrivalNotificationsTest extends TestCase
         $this->assertSame('10:15', $first->fresh()->finished_at->format('H:i'));
         $this->assertSame('llamado', $second->fresh()->status);
 
-        $beforeConfirm = count(Http::recorded());
+        // 10:15 + 10 de margen + 30 del segundo + 10 de margen = 11:05: el tercero ya recibe su "eres el siguiente".
+        $nexts = Http::recorded()->slice($beforeFinish)
+            ->map(fn ($pair) => (string) ($pair[0]['text'] ?? ''))
+            ->filter(fn (string $text) => str_contains($text, 'Eres el siguiente en ser atendido'))
+            ->values();
+        $this->assertCount(1, $nexts);
+        $this->assertStringContainsString('Hora aproximada: 11:05 a. m.', $nexts[0]);
+
         $this->travelTo(Carbon::parse('2026-11-18 10:25:00'));
         $this->actingAs($this->admin)->patchJson(route('turns.attendance', $second), ['decision' => 'presente'])->assertOk();
 
-        // 10:25 + 30 del segundo + 10 de margen = 11:05.
-        $next = Http::recorded()->slice($beforeConfirm)
+        // Al confirmar la llegada del segundo, la hora sigue siendo 11:05 y el aviso no se repite.
+        $afterConfirm = Http::recorded()->slice($beforeFinish)
             ->map(fn ($pair) => (string) ($pair[0]['text'] ?? ''))
-            ->first(fn (string $text) => str_contains($text, 'Eres el siguiente en ser atendido'));
-        $this->assertNotNull($next);
-        $this->assertStringContainsString('Hora aproximada: 11:05 a. m.', $next);
+            ->filter(fn (string $text) => str_contains($text, 'Eres el siguiente en ser atendido'))
+            ->values();
+        $this->assertCount(1, $afterConfirm);
 
         $this->artisan('barberia:tick')->assertSuccessful();
 

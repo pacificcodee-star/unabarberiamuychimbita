@@ -154,7 +154,7 @@ class TurnQueueService
                 $active = $next;
             }
 
-            if ($active && $active->status === 'atendiendo' && $waiting->isNotEmpty()) {
+            if ($active && $waiting->isNotEmpty()) {
                 $next = $waiting->first();
                 if (! $this->hasTurnNextNotice($next)) {
                     $events[] = ['next', $next, false];
@@ -220,6 +220,11 @@ class TurnQueueService
                 'finished_at' => null,
             ]);
             $events[] = ['called', $next, $events !== []];
+            if ($after = $turns->first(fn (Turn $t) => $t->id !== $next->id && $t->status === 'esperando')) {
+                if (! $this->hasTurnNextNotice($after)) {
+                    $events[] = ['next', $after, false];
+                }
+            }
 
             return ['ok' => true, 'message' => "Llamando al turno #{$next->turn_number} de {$next->client_name}. Ya se le avisó.", 'events' => $events];
         });
@@ -390,7 +395,6 @@ class TurnQueueService
                 ClientNotification::PENDING,
                 ClientNotification::SENDING,
                 ClientNotification::SENT,
-                ClientNotification::FAILED,
             ])
             ->exists();
     }

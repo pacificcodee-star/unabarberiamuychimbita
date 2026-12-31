@@ -8,11 +8,11 @@ use Illuminate\Support\Str;
 use Throwable;
 
 /**
- * Cliente para modelos compatibles con OpenAI (chat y visión).
+ * Cliente para modelos compatibles con OpenAI (solo visión).
  *
- * Se usa como apoyo conversacional del bot y para entender fotos. Si no hay
- * llave configurada o el proveedor falla, devuelve null y el bot sigue con sus
- * reglas y respuestas propias.
+ * Se usa para obtener una descripción interna de las fotos entrantes; nunca
+ * redacta respuestas para el cliente. Si no hay llave configurada o el
+ * proveedor falla, devuelve null y el bot sigue con sus respuestas propias.
  */
 class WhatsAppAi
 {
@@ -55,20 +55,6 @@ class WhatsAppAi
             (string) config('services.ai.vision_model', 'qwen/qwen3.8-27b'),
             260,
             0.2,
-        );
-    }
-
-    public function chat(array $messages, ?string $model = null, int $maxTokens = 320, float $temperature = 0.6): ?string
-    {
-        if (! $this->enabled()) {
-            return null;
-        }
-
-        return $this->request(
-            $messages,
-            $model ?: (string) config('services.ai.model', 'openai/gpt-oss-20b'),
-            $maxTokens,
-            $temperature,
         );
     }
 
