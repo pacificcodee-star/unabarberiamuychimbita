@@ -107,6 +107,11 @@
                                         </form>
                                     @endif
                                     <a href="{{ route('prices.logs', $adjustment) }}" class="btn btn-sm btn-outline-dark" title="Historial de cambios"><i class="bi bi-clock-history"></i></a>
+                                    <form method="POST" action="{{ route('prices.destroy', $adjustment) }}" onsubmit="return confirm('¿Eliminar este ajuste? Esta acción no se puede deshacer.');">
+                                        @csrf
+                                        @method('DELETE')
+                                        <button class="btn btn-sm btn-outline-danger" title="Eliminar"><i class="bi bi-trash"></i></button>
+                                    </form>
                                 </div>
                             </td>
                         </tr>

@@ -97,6 +97,17 @@ class PriceAdjustmentController extends Controller
             ->with('success', 'Ajuste "'.$priceAdjustment->name.'" actualizado correctamente.');
     }
 
+    /** Elimina el ajuste. Si estaba vigente, los precios vuelven de inmediato a su valor base; las reservas ya confirmadas conservan su precio. */
+    public function destroy(PriceAdjustment $priceAdjustment): RedirectResponse
+    {
+        $name = $priceAdjustment->name;
+        $priceAdjustment->delete();
+
+        return redirect()
+            ->route('prices.index')
+            ->with('success', 'Ajuste "'.$name.'" eliminado correctamente.');
+    }
+
     /** Activa o desactiva el ajuste sin borrar nada. Al reactivar se vuelven a comprobar los conflictos. */
     public function toggle(Request $request, PriceAdjustment $priceAdjustment): RedirectResponse
     {

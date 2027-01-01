@@ -237,6 +237,7 @@ Route::middleware(['panel-desktop', 'auth'])->group(function () {
             Route::post('/', 'store')->name('store');
             Route::get('/{priceAdjustment}/editar', 'edit')->name('edit');
             Route::put('/{priceAdjustment}', 'update')->name('update');
+            Route::delete('/{priceAdjustment}', 'destroy')->name('destroy');
             Route::patch('/{priceAdjustment}/activo', 'toggle')->name('toggle');
             Route::post('/{priceAdjustment}/duplicar', 'duplicate')->name('duplicate');
             Route::post('/{priceAdjustment}/finalizar', 'end')->name('end');

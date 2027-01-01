@@ -261,6 +261,23 @@ class PriceAdjustmentTest extends TestCase
         $this->assertSame(22500.0, $this->engine()->priceFor($this->corte)['final'], 'La copia desactivada no altera precios.');
     }
 
+    public function test_el_admin_puede_eliminar_un_ajuste_y_los_precios_vuelven_al_base(): void
+    {
+        $adjustment = $this->adjustment();
+        $this->assertSame(22500.0, $this->engine()->priceFor($this->corte)['final']);
+        $this->actingAs($this->admin)->get(route('prices.index'))
+            ->assertOk()
+            ->assertSee(route('prices.destroy', $adjustment), false)
+            ->assertSee('bi-trash', false);
+
+        $this->actingAs($this->admin)->delete(route('prices.destroy', $adjustment))
+            ->assertRedirect(route('prices.index'));
+
+        $this->assertSame(0, PriceAdjustment::query()->count());
+        $this->assertSame(25000.0, $this->engine()->priceFor($this->corte)['final'], 'Al eliminar, el precio vuelve al base.');
+        $this->getJson('/anuncio-precios')->assertJsonPath('announcement', null);
+    }
+
     public function test_dos_ajustes_activos_no_pueden_cruzar_el_mismo_servicio_en_el_mismo_intervalo(): void
     {
         $this->adjustment(['scope' => 'seleccionados', 'service_ids' => [$this->corte->id]]);
@@ -309,6 +326,7 @@ class PriceAdjustmentTest extends TestCase
         $this->actingAs($this->barberCitas)->post(route('prices.store'), $this->storePayload())->assertForbidden();
         $this->actingAs($this->barberCitas)->patch(route('prices.toggle', $adjustment))->assertForbidden();
         $this->actingAs($this->barberCitas)->post(route('prices.end', $adjustment))->assertForbidden();
+        $this->actingAs($this->barberCitas)->delete(route('prices.destroy', $adjustment))->assertForbidden();
     }
 
     public function test_la_auditoria_guarda_usuario_fechas_y_valores_anteriores_y_nuevos(): void
@@ -429,7 +447,9 @@ class PriceAdjustmentTest extends TestCase
         $bodies = $this->outBodies();
         $this->assertCount(1, $bodies);
         $this->assertStringContainsString('📢 *¡Semana de aniversario!*', $bodies[0]);
-        $this->assertStringContainsString('🏷️ *Descuento del 10%*', $bodies[0]);
+        $this->assertStringContainsString('🏷️ *Ajuste del 10%*', $bodies[0]);
+        $this->assertStringNotContainsString('Descuento', $bodies[0]);
+        $this->assertStringNotContainsString('Incremento', $bodies[0]);
         $this->assertStringContainsString('📝 *Motivo:* Aniversario de la barbería', $bodies[0]);
         $this->assertStringContainsString('💈 *Servicios:* Todos los servicios', $bodies[0]);
         $this->assertStringContainsString('🟢 *Apertura:* 18/11/2026 09:00 AM', $bodies[0]);

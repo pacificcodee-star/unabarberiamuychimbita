@@ -1846,7 +1846,7 @@ class WhatsappBotService
         ];
         if ($pricing['adjustment']) {
             $percent = rtrim(rtrim(number_format((float) $pricing['adjustment']->percentage, 2, '.', ''), '0'), '.');
-            $lines[] = '🏷️ '.($pricing['adjustment']->type === 'descuento' ? 'Descuento' : 'Incremento').' del '.$percent.'% aplicado ('.$pricing['adjustment']->name.').';
+            $lines[] = '🏷️ Ajuste del '.$percent.'% aplicado ('.$pricing['adjustment']->name.').';
         }
         if ($turn) {
             $lines[] = '🎟️ Turno de hoy, por orden de llegada.';

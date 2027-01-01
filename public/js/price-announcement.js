@@ -28,8 +28,6 @@
         overlay.setAttribute('aria-modal', 'false');
         overlay.setAttribute('aria-label', a.title || 'Aviso de precios');
 
-        var sign = a.type === 'descuento' ? '−' : '+';
-
         var rows = '';
         if (a.reason) { rows += '<p class="price-ann-row"><span>Motivo</span>' + esc(a.reason) + '</p>'; }
         if (a.body) { rows += '<p class="price-ann-body">' + esc(a.body) + '</p>'; }
@@ -41,7 +39,7 @@
             '<div class="price-ann-card">' +
                 '<button type="button" class="price-ann-close" aria-label="Cerrar anuncio">&times;</button>' +
                 '<div class="price-ann-head">' +
-                    '<strong class="price-ann-percent">' + sign + esc(a.percentage) + '%</strong>' +
+                    '<strong class="price-ann-percent">' + esc(a.percentage) + '%</strong>' +
                 '</div>' +
                 '<h3 class="price-ann-title">' + esc(a.title) + '</h3>' +
                 rows +

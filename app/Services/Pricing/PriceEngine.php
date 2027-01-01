@@ -173,7 +173,7 @@ class PriceEngine
         $lines = [
             '📢 *'.$title.'*',
             '',
-            ($adjustment->type === 'descuento' ? '🏷️ *Descuento del ' : '🔼 *Incremento del ').$percent.'%*',
+            '🏷️ *Ajuste del '.$percent.'%*',
         ];
 
         if (filled($adjustment->reason)) {
