@@ -172,21 +172,25 @@ class PriceEngine
         $percent = rtrim(rtrim(number_format((float) $adjustment->percentage, 2, '.', ''), '0'), '.');
         $lines = [
             '📢 *'.$title.'*',
-            ($adjustment->type === 'descuento' ? '🏷️ Descuento del ' : '🔼 Incremento del ').$percent.'%',
+            '',
+            ($adjustment->type === 'descuento' ? '🏷️ *Descuento del ' : '🔼 *Incremento del ').$percent.'%*',
         ];
 
         if (filled($adjustment->reason)) {
-            $lines[] = 'Motivo: '.trim((string) $adjustment->reason);
+            $lines[] = '📝 *Motivo:* '.trim((string) $adjustment->reason);
         }
         if (filled($adjustment->announcement_body)) {
+            $lines[] = '';
             $lines[] = trim((string) $adjustment->announcement_body);
         }
 
-        $lines[] = '✂️ Servicios: '.$this->affectedServicesLabel($adjustment);
-        $lines[] = '🗓️ Vigencia: '.$adjustment->starts_at->format('d/m/Y h:i A').' a '.$adjustment->ends_at->format('d/m/Y h:i A');
+        $lines[] = '';
+        $lines[] = '💈 *Servicios:* '.$this->affectedServicesLabel($adjustment);
+        $lines[] = '🟢 *Apertura:* '.$adjustment->starts_at->format('d/m/Y h:i A');
+        $lines[] = '🔴 *Cierre:* '.$adjustment->ends_at->format('d/m/Y h:i A');
 
         if (filled($adjustment->conditions)) {
-            $lines[] = 'ℹ️ Condiciones: '.trim((string) $adjustment->conditions);
+            $lines[] = '📌 *Condiciones:* '.trim((string) $adjustment->conditions);
         }
 
         return implode("\n", $lines);

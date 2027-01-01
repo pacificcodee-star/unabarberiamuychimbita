@@ -428,9 +428,12 @@ class PriceAdjustmentTest extends TestCase
         $this->upsert('hola', 'A1');
         $bodies = $this->outBodies();
         $this->assertCount(1, $bodies);
-        $this->assertStringContainsString('¡Semana de aniversario!', $bodies[0]);
-        $this->assertStringContainsString('Descuento del 10%', $bodies[0]);
-        $this->assertStringContainsString('Aniversario de la barbería', $bodies[0]);
+        $this->assertStringContainsString('📢 *¡Semana de aniversario!*', $bodies[0]);
+        $this->assertStringContainsString('🏷️ *Descuento del 10%*', $bodies[0]);
+        $this->assertStringContainsString('📝 *Motivo:* Aniversario de la barbería', $bodies[0]);
+        $this->assertStringContainsString('💈 *Servicios:* Todos los servicios', $bodies[0]);
+        $this->assertStringContainsString('🟢 *Apertura:* 18/11/2026 09:00 AM', $bodies[0]);
+        $this->assertStringContainsString('🔴 *Cierre:* 19/11/2026 10:00 AM', $bodies[0]);
 
         // Segundo mensaje: el menú responde normal, sin repetir el anuncio.
         $this->upsert('hola', 'A2');
